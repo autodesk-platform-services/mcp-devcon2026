@@ -6,8 +6,8 @@ _Building the Loop That Powers Every AI Product_
 
 Throughout this workshop VS Code Copilot acted as your MCP host. It connected to your servers, discovered the tools, and called them in response to natural language. That loop is not magic. In this chapter you will build it yourself, in two stages:
 
-1. **`client.js`**: a programmatic MCP client that connects to your servers and calls every tool you have built across the workshop, so you can see the full picture in one place.
-2. **`agent.js`**: a Gemini-powered agent that drives the same clients with a natural language loop: receive a prompt, discover tools, call the right ones, synthesise an answer.
+1. **`client.js` / `Client.cs`**: a programmatic MCP client that connects to your servers and calls every tool you have built across the workshop, so you can see the full picture in one place.
+2. **`agent.js` / `Agent.cs`**: a Gemini-powered agent that drives the same clients with a natural language loop: receive a prompt, discover tools, call the right ones, synthesise an answer.
 
 By the end you will have a complete working agent and a clear mental model of what every AI coding assistant, chat interface, and automation tool is doing under the hood.
 
@@ -15,7 +15,9 @@ By the end you will have a complete working agent and a clear mental model of wh
 
 Make sure you have completed Chapters 01–03. Your project folder should look like this:
 
-```
+::: code-group
+
+```text [Node.js]
 devcon-workshop/
 ├── .vscode/
 │   └── mcp.json
@@ -27,13 +29,30 @@ devcon-workshop/
 └── server.js
 ```
 
-## Build client.js
-
-`client.js` is a standalone script that connects directly to your MCP servers and calls tools programmatically, without VS Code or Copilot. Just like VS Code Copilot connects to multiple servers via `mcp.json`, your client connects to both `server.js` and `aps-server.js` over HTTP. This is useful for scripting, testing, and as the base for building `agent.js`.
-
-Create a new file called `client.js` in your project folder.
-
+```text [.NET]
+devcon-workshop/
+├── .vscode/
+│   └── mcp.json
+├── Properties/
+│   └── launchSettings.json
+├── appsettings.Development.json
+├── appsettings.json
+├── ApsServer.cs
+├── DevconWorkshop.csproj
+└── Server.cs
 ```
+
+:::
+
+## Build the MCP Client
+
+The client is a standalone program that connects directly to your MCP servers and calls tools programmatically, without VS Code or Copilot. Just like VS Code Copilot connects to multiple servers via `mcp.json`, your client connects to both the workshop server and the APS server over HTTP. This is useful for scripting, testing, and as the base for building the agent.
+
+In Node.js, create a new file called `client.js`. In .NET, create a new file called `Client.cs` alongside the existing `Server.cs` and `ApsServer.cs`.
+
+::: code-group
+
+```text [Node.js]
 devcon-workshop/
 ├── .vscode/
 │   └── mcp.json
@@ -46,21 +65,69 @@ devcon-workshop/
 └── server.js
 ```
 
-### The Imports - What Each One Does
+```text [.NET]
+devcon-workshop/
+├── .vscode/
+│   └── mcp.json
+├── Properties/
+│   └── launchSettings.json
+├── appsettings.Development.json
+├── appsettings.json
+├── ApsServer.cs
+├── Client.cs           ← new
+├── DevconWorkshop.csproj
+└── Server.cs
+```
 
-```javascript
+:::
+
+> **.NET — Adding a third `Main`.** `Client.cs` is the third entry-point in your project. You'll override `<StartupObject>` at runtime with `dotnet run -p:StartupObject=DevconWorkshop.Client` to pick it. No csproj change needed.
+
+### The Imports / Usings - What Each One Does
+
+::: code-group
+
+```javascript [Node.js — client.js]
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 ```
+
+```csharp [.NET — Client.cs]
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+```
+
+:::
+
+**Node.js — what each import does**
 
 | Import                          | What it does                                                                                                                        |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `Client`                        | The MCP client class. Manages the connection to the server and exposes methods like `listTools()` and `callTool()`.                 |
 | `StreamableHTTPClientTransport` | Connects the client to a remote MCP server over HTTP. Sends JSON-RPC messages via POST and can receive streaming responses via SSE. |
 
+**.NET — what each using does**
+
+| Using                          | What it does                                                                                                                          |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `ModelContextProtocol.Client`  | `McpClient`, `HttpClientTransport`, and `HttpClientTransportOptions` — the client-side surface of the MCP SDK.                        |
+| `ModelContextProtocol.Protocol`| Protocol-level types such as `Implementation` (client identification) and `TextContentBlock` (extracting text from tool responses). |
+
+The .NET client also needs a new package — the client side of MCP lives in `ModelContextProtocol`, separate from the `ModelContextProtocol.AspNetCore` server package:
+
+::: code-group
+
+```bash [.NET]
+dotnet add package ModelContextProtocol --version 1.3.0
+```
+
+:::
+
 ### Section 1 - Connect to the servers
 
-```javascript
+::: code-group
+
+```javascript [Node.js — client.js]
 // Connect to the workshop server
 const workshopClient = new Client({
   name: "devcon-workshop-client",
@@ -82,11 +149,45 @@ await apsClient.connect(
 console.log("Connected to APS MCP server.");
 ```
 
-`client.connect()` triggers the MCP handshake: the client and server exchange names, versions, and supported capabilities. After this call the connection is ready. We connect to both servers independently, just like VS Code Copilot does.
+```csharp [.NET — Client.cs]
+// Connect to the workshop server
+await using var workshopClient = await McpClient.CreateAsync(
+    new HttpClientTransport(new HttpClientTransportOptions
+    {
+        Endpoint = new Uri("http://localhost:3000/mcp"),
+        TransportMode = HttpTransportMode.StreamableHttp,
+        Name = "devcon-workshop-client",
+    }),
+    new McpClientOptions
+    {
+        ClientInfo = new Implementation { Name = "devcon-workshop-client", Version = "1.0.0" }
+    });
+Console.WriteLine("Connected to workshop MCP server.");
+
+// Connect to the APS server
+await using var apsClient = await McpClient.CreateAsync(
+    new HttpClientTransport(new HttpClientTransportOptions
+    {
+        Endpoint = new Uri("http://localhost:3001/mcp"),
+        TransportMode = HttpTransportMode.StreamableHttp,
+        Name = "devcon-aps-client",
+    }),
+    new McpClientOptions
+    {
+        ClientInfo = new Implementation { Name = "devcon-aps-client", Version = "1.0.0" }
+    });
+Console.WriteLine("Connected to APS MCP server.");
+```
+
+:::
+
+`Client.connect()` (Node.js) and `McpClient.CreateAsync()` (.NET) trigger the MCP handshake: the client and server exchange names, versions, and supported capabilities. After this call the connection is ready. We connect to both servers independently, just like VS Code Copilot does.
 
 ### Section 2 - Discover available tools
 
-```javascript
+::: code-group
+
+```javascript [Node.js — client.js]
 const { tools: workshopTools } = await workshopClient.listTools();
 const { tools: apsTools } = await apsClient.listTools();
 const allTools = [...workshopTools, ...apsTools];
@@ -97,13 +198,29 @@ allTools.forEach((tool) => {
 });
 ```
 
-`listTools()` asks each server to advertise everything it can do. We merge the results into a single list. This is exactly what VS Code Copilot does when it connects to multiple servers via `mcp.json`.
+```csharp [.NET — Client.cs]
+var workshopTools = await workshopClient.ListToolsAsync();
+var apsTools = await apsClient.ListToolsAsync();
+var allTools = workshopTools.Concat(apsTools).ToList();
+
+Console.WriteLine("\nAvailable tools:");
+foreach (var tool in allTools)
+{
+    Console.WriteLine($"  - {tool.Name}: {tool.Description}");
+}
+```
+
+:::
+
+`listTools()` / `ListToolsAsync()` asks each server to advertise everything it can do. We merge the results into a single list. This is exactly what VS Code Copilot does when it connects to multiple servers via `mcp.json`.
 
 ### Section 3 - Call every tool from the workshop
 
 > **Bucket names must be globally unique** and contain only lowercase letters, numbers, and dashes. Replace the example names below with your own unique names.
 
-```javascript
+::: code-group
+
+```javascript [Node.js — client.js]
 // Chapter 01 - add
 const addResult = await workshopClient.callTool({
   name: "add",
@@ -146,11 +263,54 @@ await workshopClient.close();
 await apsClient.close();
 ```
 
+```csharp [.NET — Client.cs]
+// Chapter 01: add
+var addResult = await workshopClient.CallToolAsync(
+    "add",
+    new Dictionary<string, object?> { ["a"] = 12, ["b"] = 30 });
+Console.WriteLine($"\nadd(12, 30): {addResult.Content.OfType<TextContentBlock>().FirstOrDefault()?.Text}");
+
+// Chapter 01: greet
+var greetResult = await workshopClient.CallToolAsync(
+    "greet",
+    new Dictionary<string, object?> { ["name"] = "Nabil", ["language"] = "spanish" });
+Console.WriteLine($"greet(): {greetResult.Content.OfType<TextContentBlock>().FirstOrDefault()?.Text}");
+
+// Chapter 02: get_weather
+var weatherResult = await workshopClient.CallToolAsync(
+    "get_weather",
+    new Dictionary<string, object?> { ["city"] = "Amsterdam" });
+Console.WriteLine($"get_weather(): {weatherResult.Content.OfType<TextContentBlock>().FirstOrDefault()?.Text}");
+
+// Chapter 03: create_bucket then list_buckets (directly on APS server)
+var createResult = await apsClient.CallToolAsync(
+    "create_bucket",
+    new Dictionary<string, object?>
+    {
+        ["bucket_key"] = "devcon-test-us",
+        ["policy"] = "persistent",
+        ["region"] = "US",
+    });
+Console.WriteLine($"\ncreate_bucket():\n{createResult.Content.OfType<TextContentBlock>().FirstOrDefault()?.Text}");
+
+var bucketsResult = await apsClient.CallToolAsync(
+    "list_buckets",
+    new Dictionary<string, object?> { ["region"] = "US" });
+Console.WriteLine($"\nlist_buckets():\n{bucketsResult.Content.OfType<TextContentBlock>().FirstOrDefault()?.Text}");
+```
+
+:::
+
+- **Node.js** — `result.content[0].text` reads the first text block from the response.
+- **.NET** — `Content.OfType<TextContentBlock>().FirstOrDefault()?.Text` is the equivalent: filter to text blocks, take the first, read its `Text`. The `await using` declarations at the top of `Main` handle closing the clients automatically.
+
 ### Run It
 
 Start the servers, then run the client:
 
-```bash
+::: code-group
+
+```bash [Node.js]
 # Terminal 1
 node aps-server.js
 
@@ -161,7 +321,20 @@ node server.js
 node client.js
 ```
 
-[View complete `client.js` in Source Code →](/code-states#state-6:client.js)
+```bash [.NET]
+# Terminal 1 - APS server (default StartupObject)
+dotnet run
+
+# Terminal 2 - workshop server
+dotnet run -p:StartupObject=DevconWorkshop.Server
+
+# Terminal 3 - client
+dotnet run -p:StartupObject=DevconWorkshop.Client
+```
+
+:::
+
+[View complete `client.js` in Source Code →](/code-states#state-6:client.js) · [View complete `Client.cs` in Source Code →](/code-states#state-6-dotnet:Client.cs)
 
 ---
 
@@ -174,27 +347,45 @@ Gemini's free tier is available through Google AI Studio. No credit card require
 3. Click **Get API key** → **Create API key**
 4. Copy the key
 
-Add it to your `.env` file:
+Store it next to your APS credentials — `.env` for Node.js, User Secrets for .NET:
 
-```bash
+::: code-group
+
+```bash [Node.js — .env]
 GEMINI_API_KEY="your-key-here"
 ```
+
+```bash [.NET — dotnet user-secrets]
+dotnet user-secrets set "GEMINI_API_KEY" "your-key-here"
+```
+
+:::
 
 > The Gemini 2.5 Flash (`gemini-2.5-flash`) free tier gives you 5 requests per minute and 20 requests per day, more than enough for this workshop.
 
 ## Install the Gemini SDK
 
-```bash
+::: code-group
+
+```bash [Node.js]
 npm install @google/genai
 ```
 
-> 🔗 [npmjs.com/package/@google/genai](https://www.npmjs.com/package/@google/genai) - Google's official JS/TS SDK for Gemini. Supports function calling and has experimental native MCP support.
-
-## Build agent.js
-
-Create a new file called `agent.js`. This replaces the hardcoded `callTool()` calls in `client.js` with a natural language loop driven by Gemini.
-
+```bash [.NET]
+dotnet add package Google.GenAI --version 1.7.0
 ```
+
+:::
+
+> 🔗 [@google/genai on npm](https://www.npmjs.com/package/@google/genai) · [Google.GenAI on NuGet](https://www.nuget.org/packages/Google.GenAI) — Google's official SDKs for Gemini. Both support function calling.
+
+## Build the Agent
+
+Create a new file called `agent.js` (Node.js) or `Agent.cs` (.NET). This replaces the hardcoded `callTool()` calls in the client with a natural language loop driven by Gemini.
+
+::: code-group
+
+```text [Node.js]
 devcon-workshop/
 ├── .vscode/
 │   └── mcp.json
@@ -208,14 +399,47 @@ devcon-workshop/
 └── server.js
 ```
 
-### The Imports - What Each One Does
+```text [.NET]
+devcon-workshop/
+├── .vscode/
+│   └── mcp.json
+├── Properties/
+│   └── launchSettings.json
+├── Agent.cs            ← new
+├── appsettings.Development.json
+├── appsettings.json
+├── ApsServer.cs
+├── Client.cs
+├── DevconWorkshop.csproj
+└── Server.cs
+```
 
-```javascript
+:::
+
+### The Imports / Usings - What Each One Does
+
+::: code-group
+
+```javascript [Node.js — agent.js]
 import { GoogleGenAI } from "@google/genai";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import "dotenv/config";
 ```
+
+```csharp [.NET — Agent.cs]
+using System.Text.Json;
+using Google.GenAI;
+using Google.GenAI.Types;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using Tool = Google.GenAI.Types.Tool;
+using GenAIClient = Google.GenAI.Client;
+```
+
+:::
+
+**Node.js — what each import does**
 
 | Import                          | What it does                                                                                                                               |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -223,9 +447,20 @@ import "dotenv/config";
 | `Client`                        | The MCP client, same as in `client.js`. Connects to your MCP servers and calls tools on behalf of the LLM.                                 |
 | `StreamableHTTPClientTransport` | Connects the MCP client to your servers over HTTP.                                                                                         |
 
+**.NET — what each using does**
+
+| Using                                                 | What it does                                                                                              |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `Google.GenAI` + `Google.GenAI.Types`                 | Gemini's .NET SDK — `Client`, `Content`, `Part`, `FunctionDeclaration`, `Schema`, `Tool`.                 |
+| `ModelContextProtocol.Client` + `.Protocol`           | The MCP client surface, same as in `Client.cs`.                                                           |
+| `using Tool = ...` and `using GenAIClient = ...`      | Aliases to disambiguate Gemini's `Tool` and `Client` types from MCP's matching names in the same file.    |
+| `System.Text.Json`                                    | Converts the MCP tool's JSON schema into Gemini's `Schema` type, and serialises function-call arguments. |
+
 ### Section 1 - Connect to the MCP Servers and Discover Tools
 
-```javascript
+::: code-group
+
+```javascript [Node.js — agent.js]
 // Connect to both MCP servers
 const workshopClient = new Client({
   name: "devcon-agent-workshop",
@@ -254,13 +489,60 @@ console.log(`Connected. ${allTools.length} tools available:`);
 allTools.forEach((t) => console.log(`  - ${t.name}: ${t.description}`));
 ```
 
-Just like `client.js`, the agent connects to both servers and merges the tool lists. The `toolClientMap` lets us route each tool call to the correct server. The agent loop uses it to dispatch calls.
+```csharp [.NET — Agent.cs]
+// Connect to both MCP servers
+await using var workshopClient = await McpClient.CreateAsync(
+    new HttpClientTransport(new HttpClientTransportOptions
+    {
+        Endpoint = new Uri("http://localhost:3000/mcp"),
+        TransportMode = HttpTransportMode.StreamableHttp,
+        Name = "devcon-agent-workshop",
+    }),
+    new McpClientOptions
+    {
+        ClientInfo = new Implementation { Name = "devcon-agent-workshop", Version = "1.0.0" }
+    });
+
+await using var apsClient = await McpClient.CreateAsync(
+    new HttpClientTransport(new HttpClientTransportOptions
+    {
+        Endpoint = new Uri("http://localhost:3001/mcp"),
+        TransportMode = HttpTransportMode.StreamableHttp,
+        Name = "devcon-agent-aps",
+    }),
+    new McpClientOptions
+    {
+        ClientInfo = new Implementation { Name = "devcon-agent-aps", Version = "1.0.0" }
+    });
+
+// Merge tools from both servers
+var workshopTools = await workshopClient.ListToolsAsync();
+var apsTools = await apsClient.ListToolsAsync();
+var allTools = workshopTools.Concat(apsTools).ToList();
+
+// Build a lookup map: tool name → MCP client
+var toolClientMap = new Dictionary<string, McpClient>();
+foreach (var t in workshopTools) toolClientMap[t.Name] = workshopClient;
+foreach (var t in apsTools) toolClientMap[t.Name] = apsClient;
+
+Console.WriteLine($"Connected. {allTools.Count} tools available:");
+foreach (var t in allTools)
+{
+    Console.WriteLine($"  - {t.Name}: {t.Description}");
+}
+```
+
+:::
+
+Just like the standalone client, the agent connects to both servers and merges the tool lists. The `toolClientMap` lets us route each tool call to the correct server. The agent loop uses it to dispatch calls.
 
 ### Section 2 - Convert MCP Tools to Gemini Function Declarations
 
 Gemini's function calling API expects tools in a specific JSON schema format. We convert from MCP's `inputSchema` format to Gemini's `functionDeclarations` format:
 
-```javascript
+::: code-group
+
+```javascript [Node.js — agent.js]
 const geminiTools = [
   {
     functionDeclarations: allTools.map((tool) => ({
@@ -272,11 +554,88 @@ const geminiTools = [
 ];
 ```
 
+```csharp [.NET — Agent.cs]
+var geminiTools = new List<Tool>
+{
+    new Tool
+    {
+        FunctionDeclarations = allTools.Select(t => new FunctionDeclaration
+        {
+            Name = t.Name,
+            Description = t.Description,
+            Parameters = ConvertSchema(t.JsonSchema),
+        }).ToList()
+    }
+};
+
+// Helper: convert MCP's JsonElement schema to Gemini's strongly-typed Schema
+static Schema? ConvertSchema(JsonElement? element)
+{
+    if (element == null || element.Value.ValueKind != JsonValueKind.Object)
+        return null;
+
+    var el = element.Value;
+    var schema = new Schema();
+
+    if (el.TryGetProperty("type", out var typeProp) && typeProp.ValueKind == JsonValueKind.String)
+    {
+        schema.Type = typeProp.GetString() switch
+        {
+            "object" => Google.GenAI.Types.Type.Object,
+            "string" => Google.GenAI.Types.Type.String,
+            "number" => Google.GenAI.Types.Type.Number,
+            "integer" => Google.GenAI.Types.Type.Integer,
+            "boolean" => Google.GenAI.Types.Type.Boolean,
+            "array" => Google.GenAI.Types.Type.Array,
+            _ => (Google.GenAI.Types.Type?)null,
+        };
+    }
+
+    if (el.TryGetProperty("description", out var descProp) && descProp.ValueKind == JsonValueKind.String)
+        schema.Description = descProp.GetString();
+
+    if (el.TryGetProperty("enum", out var enumProp) && enumProp.ValueKind == JsonValueKind.Array)
+        schema.Enum = enumProp.EnumerateArray()
+            .Where(e => e.ValueKind == JsonValueKind.String)
+            .Select(e => e.GetString()!)
+            .ToList();
+
+    if (el.TryGetProperty("properties", out var propsProp) && propsProp.ValueKind == JsonValueKind.Object)
+    {
+        var properties = new Dictionary<string, Schema>();
+        foreach (var prop in propsProp.EnumerateObject())
+        {
+            var childSchema = ConvertSchema(prop.Value);
+            if (childSchema != null) properties[prop.Name] = childSchema;
+        }
+        schema.Properties = properties;
+    }
+
+    if (el.TryGetProperty("required", out var requiredProp) && requiredProp.ValueKind == JsonValueKind.Array)
+        schema.Required = requiredProp.EnumerateArray()
+            .Where(e => e.ValueKind == JsonValueKind.String)
+            .Select(e => e.GetString()!)
+            .ToList();
+
+    if (el.TryGetProperty("items", out var itemsProp) && itemsProp.ValueKind == JsonValueKind.Object)
+        schema.Items = ConvertSchema(itemsProp);
+
+    return schema;
+}
+```
+
+:::
+
 This is the bridge between MCP and the LLM. The tool names and descriptions your MCP server advertises become the function names and descriptions that Gemini uses to decide which tool to call. **The quality of your tool descriptions directly affects how well the LLM chooses.**
+
+- **Node.js** — `tool.inputSchema` is already a plain JS object in the JSON Schema shape Gemini expects, so it passes through verbatim.
+- **.NET** — `t.JsonSchema` is a `JsonElement`, while Gemini expects a strongly-typed `Schema` object. `ConvertSchema` walks the JsonElement and produces an equivalent `Schema`, handling `type`, `description`, `enum`, `properties`, `required`, and `items`.
 
 ### Section 3 - The Tool-Calling Loop
 
-```javascript
+::: code-group
+
+```javascript [Node.js — agent.js]
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
 async function ask(userPrompt) {
@@ -327,6 +686,75 @@ async function ask(userPrompt) {
 }
 ```
 
+```csharp [.NET — Agent.cs]
+var apiKey = System.Environment.GetEnvironmentVariable("GEMINI_API_KEY")
+    ?? throw new InvalidOperationException("GEMINI_API_KEY environment variable is not set.");
+var gemini = new GenAIClient(apiKey: apiKey);
+
+static async Task Ask(
+    GenAIClient gemini,
+    List<Tool> tools,
+    Dictionary<string, McpClient> toolClientMap,
+    string userPrompt)
+{
+    Console.WriteLine();
+    Console.WriteLine(new string('=', 60));
+    Console.WriteLine($"User: {userPrompt}\n");
+
+    var messages = new List<Content>
+    {
+        new Content { Role = "user", Parts = new List<Part> { new Part { Text = userPrompt } } }
+    };
+
+    while (true)
+    {
+        var response = await gemini.Models.GenerateContentAsync(
+            "gemini-2.5-flash",
+            messages,
+            new GenerateContentConfig { Tools = tools, Temperature = 0 });
+
+        var candidate = response.Candidates![0].Content!;
+        var parts = candidate.Parts ?? new List<Part>();
+        var toolCallParts = parts.Where(p => p.FunctionCall != null).ToList();
+
+        if (toolCallParts.Count == 0)
+        {
+            var finalText = string.Concat(parts.Select(p => p.Text ?? ""));
+            Console.WriteLine($"Agent: {finalText}");
+            return;
+        }
+
+        var toolResults = new List<Part>();
+        foreach (var part in toolCallParts)
+        {
+            var name = part.FunctionCall!.Name!;
+            var fnArgs = part.FunctionCall.Args ?? new Dictionary<string, object>();
+            Console.WriteLine($"  → Calling tool: {name}({JsonSerializer.Serialize(fnArgs)})");
+
+            var mcpArgs = fnArgs.ToDictionary(kvp => kvp.Key, kvp => (object?)kvp.Value);
+            var result = await toolClientMap[name].CallToolAsync(name, mcpArgs);
+            var resultText = string.Join("\n",
+                result.Content.OfType<TextContentBlock>().Select(c => c.Text ?? ""));
+            Console.WriteLine($"  ← Result: {resultText[..Math.Min(120, resultText.Length)]}...");
+
+            toolResults.Add(new Part
+            {
+                FunctionResponse = new FunctionResponse
+                {
+                    Name = name,
+                    Response = new Dictionary<string, object> { ["output"] = resultText },
+                }
+            });
+        }
+
+        messages.Add(new Content { Role = "model", Parts = parts });
+        messages.Add(new Content { Role = "user", Parts = toolResults });
+    }
+}
+```
+
+:::
+
 The loop works like a conversation:
 
 1. We send the user prompt + available tools to Gemini
@@ -340,7 +768,9 @@ The loop works like a conversation:
 
 > **Bucket names must be globally unique.** Replace `devcon-test2` with a unique name using only lowercase letters, numbers, and dashes.
 
-```javascript
+::: code-group
+
+```javascript [Node.js — agent.js]
 await ask(
   "Create a new OSS bucket called 'devcon-test2' with a persistent policy in the US region, then list my US buckets to confirm it was created.",
 );
@@ -349,13 +779,26 @@ await workshopClient.close();
 await apsClient.close();
 ```
 
+```csharp [.NET — Agent.cs]
+await Ask(gemini, geminiTools, toolClientMap, "What is the weather like in London?");
+await Ask(
+    gemini,
+    geminiTools,
+    toolClientMap,
+    "Create a new OSS bucket called 'devcon-test2' with a persistent policy in the US region, then list my US buckets to confirm it was created.");
+```
+
+:::
+
 Gemini reads the descriptions of all tools your server exposes and picks the right ones for each request. You don't specify tool names. You don't write orchestration code. The model decides.
 
-[View complete `agent.js` in Source Code →](/code-states#state-6:agent.js)
+[View complete `agent.js` in Source Code →](/code-states#state-6:agent.js) · [View complete `Agent.cs` in Source Code →](/code-states#state-6-dotnet:Agent.cs)
 
 ### Run the Agent
 
-```bash
+::: code-group
+
+```bash [Node.js]
 # Terminal 1
 node aps-server.js
 
@@ -366,11 +809,28 @@ node server.js
 node agent.js
 ```
 
+```bash [.NET]
+# Terminal 1 - APS server
+dotnet run -p:StartupObject=DevconWorkshop.ApsServer
+
+# Terminal 2 - workshop server
+dotnet run -p:StartupObject=DevconWorkshop.Server
+
+# Terminal 3 - the agent (default StartupObject in csproj)
+dotnet run
+```
+
+:::
+
+> **.NET — `<StartupObject>` for the agent.** Now that the agent is your usual entry-point, set `<StartupObject>DevconWorkshop.Agent</StartupObject>` in `DevconWorkshop.csproj` so plain `dotnet run` starts it. Use `-p:StartupObject=...` to switch to any of the other `Main` methods.
+
 ## Challenges
 
-**A - Add a system prompt** to shape the agent's personality. Before the `while` loop, prepend a system message to `messages`:
+**A - Add a system prompt** to shape the agent's personality. Before the message loop, prepend a system message:
 
-```javascript
+::: code-group
+
+```javascript [Node.js — agent.js]
 const messages = [
   {
     role: "user",
@@ -385,9 +845,22 @@ const messages = [
 ];
 ```
 
+```csharp [.NET — Agent.cs]
+var messages = new List<Content>
+{
+    new Content { Role = "user", Parts = new List<Part> { new Part { Text = "You are a concise assistant for AEC professionals. Always include units and be factual." } } },
+    new Content { Role = "model", Parts = new List<Part> { new Part { Text = "Understood." } } },
+    new Content { Role = "user", Parts = new List<Part> { new Part { Text = userPrompt } } },
+};
+```
+
+:::
+
 **B - Build a simple REPL** so you can type questions interactively:
 
-```javascript
+::: code-group
+
+```javascript [Node.js — agent.js]
 import * as readline from "node:readline";
 
 const rl = readline.createInterface({
@@ -407,26 +880,39 @@ await new Promise((resolve) => {
 });
 ```
 
-Replace the hardcoded `ask()` call with this loop and you have a working AI assistant backed by your entire MCP system.
+```csharp [.NET — Agent.cs]
+while (true)
+{
+    Console.Write("\nYou: ");
+    var input = Console.ReadLine();
+    if (input is null || input == "exit") break;
+    await Ask(gemini, geminiTools, toolClientMap, input);
+}
+```
 
-[View complete solution `agent.js` in Source Code →](/code-states#state-7:agent.js)
+:::
+
+Replace the hardcoded `ask()` / `Ask()` calls with this loop and you have a working AI assistant backed by your entire MCP system.
+
+[View complete solution `agent.js` in Source Code →](/code-states#state-7:agent.js) · [View complete solution `Agent.cs` in Source Code →](/code-states#state-7-dotnet:Agent.cs)
 
 ## The Full Picture
 
 ```
               You (natural language)
                        ↓
-                    agent.js
+              agent.js / Agent.cs
                        ↓  listTools() on startup (both servers)
                        ↓  generateContent() + tools on each message
                 Gemini 2.5 Flash
                        ↓  functionCall: { name, args }
-                    agent.js
+              agent.js / Agent.cs
                        ↓  toolClientMap[name].callTool()
-              ┌───────┴──────────────┐
-              │                      │
-        server.js :3000    aps-server.js :3001
-              │                      │
+              ┌────────┴────────────┐
+              │                     │
+        Workshop server         APS server
+            :3000                  :3001
+              │                     │
          Open-Meteo              APS API
           (HTTPS)
 ```

@@ -51,6 +51,54 @@ const STATE_META = [
       "agent.js with system prompt for AEC professionals and interactive REPL loop",
     chapter: "5",
   },
+  {
+    id: "state-1-dotnet",
+    label: "1 - Core server (.NET)",
+    description:
+      "C# ASP.NET Core MCP server with add + greet tools, connected via VS Code",
+    chapter: "1",
+  },
+  {
+    id: "state-2-dotnet",
+    label: "1 - Cost estimator challenge (.NET)",
+    description:
+      "C# ASP.NET Core MCP server adding the estimate_cost tool, connected via VS Code",
+    chapter: "1",
+  },
+  {
+    id: "state-3-dotnet",
+    label: "2 - Weather tool (.NET)",
+    description:
+      "C# ASP.NET Core MCP server adding get_weather tool via Open-Meteo HTTP APIs, connected via VS Code",
+    chapter: "2",
+  },
+  {
+    id: "state-4-dotnet",
+    label: "3 - Autodesk APS (2-legged) (.NET)",
+    description:
+      "C# ASP.NET Core MCP Server.cs (weather) + APS server with list_buckets + create_bucket, connected via VS Code",
+    chapter: "3",
+  },
+  {
+    id: "state-5-dotnet",
+    label: "4 - User Authentication with APS (3-legged) (.NET)",
+    description:
+      "C# ASP.NET Core APS MCP server with list_buckets, create_bucket, get_user_info + 3-legged OAuth routes",
+    chapter: "4",
+  },
+  {
+    id: "state-6-dotnet",
+    label: "5 - Advanced (Client.cs + Agent.cs) (.NET)",
+    description: "C# MCP client calling all workshop tools + Gemini-powered Agent.cs",
+    chapter: "5",
+  },
+  {
+    id: "state-7-dotnet",
+    label: "5 - Challenges (system prompt + REPL) (.NET)",
+    description:
+      "C# Agent.cs with system prompt for AEC professionals and interactive REPL loop",
+    chapter: "5",
+  },
 ];
 
 const LANG_MAP = {
@@ -58,11 +106,23 @@ const LANG_MAP = {
   ".json": "json",
   ".md": "markdown",
   ".env": "bash",
+  ".cs": "csharp",
+  ".csproj": "xml",
 };
+
+// Build artifacts and OS noise we never want to show on the Source Code page.
+const IGNORE_NAMES = new Set([
+  "node_modules",
+  "bin",
+  "obj",
+  ".DS_Store",
+  ".vscode",
+]);
 
 function walkDir(dir, baseDir) {
   const files = [];
   for (const entry of readdirSync(dir)) {
+    if (IGNORE_NAMES.has(entry)) continue;
     const full = join(dir, entry);
     const rel = relative(baseDir, full).replace(/\\/g, "/");
     const st = statSync(full);
@@ -91,7 +151,7 @@ export default {
 
     const highlighter = await createHighlighter({
       themes: ["github-light", "github-dark"],
-      langs: ["javascript", "json", "bash", "markdown"],
+      langs: ["javascript", "json", "bash", "markdown", "csharp", "xml"],
     });
 
     const states = STATE_META.map((meta) => {
