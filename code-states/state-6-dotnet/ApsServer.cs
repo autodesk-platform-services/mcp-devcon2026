@@ -167,9 +167,9 @@ public sealed class UserTokenProvider
     public async Task ExchangeCodeAsync(string code, CancellationToken cancellationToken = default)
     {
         var token = await _authClient.GetThreeLeggedTokenAsync(
-            _clientId,           
-            code,            
-            RedirectUri, 
+            _clientId,
+            code,
+            RedirectUri,
             clientSecret: _clientSecret);
 
         _userAccessToken = token.AccessToken;

@@ -67,9 +67,9 @@ public sealed class ApsTokenProvider
     public ApsTokenProvider(AuthenticationClient authClient, IConfiguration config)
     {
         _authClient = authClient;
-        _clientId = config["APS_CLIENT_ID"] 
+        _clientId = config["APS_CLIENT_ID"]
             ?? throw new InvalidOperationException("Missing APS_CLIENT_ID in environment.");
-        _clientSecret = config["APS_CLIENT_SECRET"] 
+        _clientSecret = config["APS_CLIENT_SECRET"]
             ?? throw new InvalidOperationException("Missing APS_CLIENT_SECRET in environment.");
     }
 

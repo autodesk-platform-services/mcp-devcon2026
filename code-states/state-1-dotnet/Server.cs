@@ -32,9 +32,9 @@ app.Run();
 public class MathTools
 {
     [McpServerTool(Name = "add"), Description("Adds two numbers together")]
-    public static string Add(      
+    public static string Add(
         [Description("First number")] double a,
-        [Description("Second number")] double b)     
+        [Description("Second number")] double b)
         => $"Result: {a + b}";
 }
 
@@ -56,7 +56,7 @@ public class GreetingTools
     public static string Greet(
         [Description("Name of the person to greet")] string name,
         [Description("Language")] Language language)
-    
+
         => language switch
         {
             Language.English => $"Hello, {name}! Welcome to the DevCon MCP Workshop.",
