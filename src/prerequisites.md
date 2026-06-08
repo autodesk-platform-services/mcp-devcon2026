@@ -4,20 +4,31 @@ _Everything you need set up before starting the workshop_
 
 ## Tools & Software
 
+The workshop is available in two languages — **Node.js** and **.NET**. You only need the runtime for the language you plan to use, but make sure the other common tools are installed.
+
 Make sure you have the following installed:
 
-- **Node.js 18+** - [https://nodejs.org](https://nodejs.org)
+- **Node.js 18+** _(if following the Node.js track)_ - [https://nodejs.org](https://nodejs.org)
+- **.NET 10 SDK** _(if following the .NET track)_ - [https://dotnet.microsoft.com/download](https://dotnet.microsoft.com/download)
 - **VS Code** - [https://code.visualstudio.com](https://code.visualstudio.com)
 - **GitHub account** - [https://github.com](https://github.com), required for GitHub Copilot
 - **GitHub Copilot enabled in VS Code**: sign in to your GitHub account in VS Code via **Accounts** (bottom-left avatar icon) and make sure Copilot is active. If the Copilot icon isn't visible, open the Extensions panel and install **GitHub Copilot** from the marketplace.
 
-Verify your Node.js version:
+Verify your runtime version:
 
-```bash
+::: code-group
+
+```bash [Node.js]
 node --version
 ```
 
-You should see `v18.x.x` or higher.
+```bash [.NET]
+dotnet --version
+```
+
+:::
+
+For Node.js you should see `v18.x.x` or higher. For .NET you should see `10.0.x` or higher.
 
 ## APS Account & Credentials Setup
 

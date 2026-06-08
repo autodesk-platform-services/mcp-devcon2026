@@ -18,63 +18,107 @@ That architecture doesn't fit what we've been building. Our system is HTTP-first
 
 **In this chapter** we focus on what **2-legged (app-to-service) tokens can do**: **OSS (Object Storage Service)**, the file storage layer of APS. With a 2-legged token you can create buckets, list them, and manage objects. No user login needed, and it works on the free tier.
 
-We build `aps-server.js`, run it on port 3001, and connect VS Code Copilot directly to it, alongside your existing `server.js`. This demonstrates MCP's **one-to-many** architecture: a single client (VS Code Copilot) connects to multiple independent MCP servers and sees all their tools as one unified set.
+We build a standalone APS MCP server, run it on port 3001, and connect VS Code Copilot directly to it, alongside your existing workshop server. This demonstrates MCP's **one-to-many** architecture: a single client (VS Code Copilot) connects to multiple independent MCP servers and sees all their tools as one unified set.
 
 ```
-VS Code Copilot → server.js     :3000 → Open-Meteo API
-               → aps-server.js  :3001 → APS API (OSS)
+VS Code Copilot → server.js / Server.cs        :3000 → Open-Meteo API
+               → aps-server.js / ApsServer.cs  :3001 → APS API (OSS)
 ```
 
 ## Set Up Credentials
 
 ### Store your credentials
 
-Your project folder should look like this after creating the `.env` file:
+Your project folder should look like this before adding credentials:
 
-```
+::: code-group
+
+```text [Node.js]
 devcon-workshop/
+├── .vscode/
+│   └── mcp.json
 ├── node_modules/
-├── .env              ← new
 ├── server.js
 ├── package.json
 └── package-lock.json
 ```
 
-Add these to a `.env` file in your `devcon-workshop` folder:
+```text [.NET]
+devcon-workshop/
+├── .vscode/
+│   └── mcp.json
+├── Properties/
+│   └── launchSettings.json
+├── appsettings.Development.json
+├── appsettings.json
+├── DevconWorkshop.csproj
+└── Server.cs
+```
 
-```bash
+:::
+
+Store your APS client ID and secret. The two stacks use different mechanisms — `.env` for Node.js, **user-secrets** for .NET — but both keep credentials outside source control.
+
+::: code-group
+
+```bash [Node.js — .env (new file in devcon-workshop)]
 APS_CLIENT_ID="your-client-id-here"
 APS_CLIENT_SECRET="your-client-secret-here"
 ```
 
-These were generated in [Prerequisites](./prerequisites#aps-account-credentials-setup) when you created your APS application credentials.
-
-> **Never commit `.env` to git.** Add it to `.gitignore`.
-
-Install [`dotenv`](https://www.npmjs.com/package/dotenv) to load them automatically:
-
-```bash
-npm install dotenv
+```bash [.NET — dotnet user-secrets (run in devcon-workshop)]
+dotnet user-secrets init
+dotnet user-secrets set "APS_CLIENT_ID" "your-client-id-here"
+dotnet user-secrets set "APS_CLIENT_SECRET" "your-client-secret-here"
 ```
 
-Also install the **APS SDK** packages:
+:::
 
-```bash
+These credentials were generated in [Prerequisites](./prerequisites#aps-account-credentials-setup) when you created your APS application credentials.
+
+> **Node.js — Never commit `.env` to git.** Add it to `.gitignore`.
+>
+> **.NET — `dotnet user-secrets`** stores values under your user profile (outside the project folder), so they are never accidentally checked in. They are read by `IConfiguration` automatically when running in Development.
+
+Install the credential loader (Node.js only) and the APS SDK packages:
+
+::: code-group
+
+```bash [Node.js]
+npm install dotenv
 npm install @aps_sdk/autodesk-sdkmanager @aps_sdk/authentication @aps_sdk/oss
 ```
 
-| Package                                                                                      | What it covers                                 |
-| -------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| [`@aps_sdk/autodesk-sdkmanager`](https://www.npmjs.com/package/@aps_sdk/autodesk-sdkmanager) | Shared SDK manager and auth provider utilities |
-| [`@aps_sdk/authentication`](https://www.npmjs.com/package/@aps_sdk/authentication)           | 2-legged and 3-legged OAuth tokens             |
-| [`@aps_sdk/oss`](https://www.npmjs.com/package/@aps_sdk/oss)                                 | Object Storage Service (buckets and objects)   |
+```bash [.NET]
+dotnet add package Autodesk.SDKManager --version 1.1.2
+dotnet add package Autodesk.Authentication --version 2.0.1
+dotnet add package Autodesk.Oss --version 2.3.3
+```
+
+:::
+
+| Package                                                                                      | Stack   | What it covers                                 |
+| -------------------------------------------------------------------------------------------- | ------- | ---------------------------------------------- |
+| [`dotenv`](https://www.npmjs.com/package/dotenv)                                             | Node.js | Loads `.env` into `process.env`                |
+| [`@aps_sdk/autodesk-sdkmanager`](https://www.npmjs.com/package/@aps_sdk/autodesk-sdkmanager) | Node.js | Shared SDK manager and auth provider utilities |
+| [`@aps_sdk/authentication`](https://www.npmjs.com/package/@aps_sdk/authentication)           | Node.js | 2-legged and 3-legged OAuth tokens             |
+| [`@aps_sdk/oss`](https://www.npmjs.com/package/@aps_sdk/oss)                                 | Node.js | Object Storage Service (buckets and objects)   |
+| [`Autodesk.SDKManager`](https://www.nuget.org/packages/Autodesk.SDKManager)                  | .NET    | Shared SDK manager and DI plumbing             |
+| [`Autodesk.Authentication`](https://www.nuget.org/packages/Autodesk.Authentication)          | .NET    | 2-legged and 3-legged OAuth tokens             |
+| [`Autodesk.Oss`](https://www.nuget.org/packages/Autodesk.Oss)                                | .NET    | Object Storage Service (buckets and objects)   |
 
 ## Build the APS MCP Server
 
-Create `aps-server.js`. This server handles authentication automatically - it fetches a 2-legged access token on startup and refreshes it when needed. It then exposes APS capabilities as MCP tools.
+In Node.js, create a new file called `aps-server.js`. In .NET, add a new file called `ApsServer.cs` alongside the existing `Server.cs`.
 
-```
+The APS server handles authentication automatically — it fetches a 2-legged access token on demand and refreshes it when expired. It then exposes APS capabilities as MCP tools.
+
+::: code-group
+
+```text [Node.js]
 devcon-workshop/
+├── .vscode/
+│   └── mcp.json
 ├── node_modules/
 ├── .env
 ├── aps-server.js     ← new
@@ -83,9 +127,28 @@ devcon-workshop/
 └── server.js
 ```
 
-### The Imports - What Each One Does
+```text [.NET]
+devcon-workshop/
+├── .vscode/
+│   └── mcp.json
+├── Properties/
+│   └── launchSettings.json
+├── appsettings.Development.json
+├── appsettings.json
+├── ApsServer.cs       ← new
+├── DevconWorkshop.csproj
+└── Server.cs
+```
 
-```javascript
+:::
+
+> **.NET — Set `<StartupObject>` in your csproj.** Adding a second `Main` method (in `ApsServer.cs`) makes the compiler ambiguous about which one to run. Inside the `<PropertyGroup>` of `DevconWorkshop.csproj`, add `<StartupObject>DevconWorkshop.ApsServer</StartupObject>`. The default `dotnet run` will then start the APS server; later we'll override this flag to run the workshop server instead.
+
+### The Imports / Usings - What Each One Does
+
+::: code-group
+
+```javascript [Node.js — aps-server.js]
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
@@ -95,6 +158,22 @@ import { AuthenticationClient, Scopes } from "@aps_sdk/authentication";
 import { StaticAuthenticationProvider } from "@aps_sdk/autodesk-sdkmanager";
 import { OssClient } from "@aps_sdk/oss";
 ```
+
+```csharp [.NET — ApsServer.cs]
+using Autodesk.Authentication;
+using Autodesk.Authentication.Model;
+using Autodesk.Oss;
+using Autodesk.Oss.Model;
+using Autodesk.SDKManager;
+using ModelContextProtocol.Server;
+using System.ComponentModel;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+```
+
+:::
+
+**Node.js — what each import does**
 
 | Import                          | What it does                                                               |
 | ------------------------------- | -------------------------------------------------------------------------- |
@@ -107,11 +186,24 @@ import { OssClient } from "@aps_sdk/oss";
 | `StaticAuthenticationProvider`  | Wraps a token string so SDK clients can use it                             |
 | `OssClient`                     | SDK client for Object Storage Service, no manual URLs needed               |
 
+**.NET — what each using does**
+
+| Using                                                       | What it does                                                                                                          |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `Autodesk.Authentication` + `Autodesk.Authentication.Model` | `AuthenticationClient` for OAuth tokens and the `Scopes` enum for OSS permissions.                                    |
+| `Autodesk.Oss` + `Autodesk.Oss.Model`                       | `OssClient` plus the `Region`, `PolicyKey`, `CreateBucketsPayload`, and `BucketsItems` types used by the tools below. |
+| `Autodesk.SDKManager`                                       | `SDKManager` / `SdkManagerBuilder` — the shared HTTP and configuration layer both clients sit on top of.              |
+| `ModelContextProtocol.Server`                               | The MCP SDK surface — `AddMcpServer`, `WithHttpTransport`, `[McpServerTool]`, `[McpServerToolType]`.                  |
+| `System.ComponentModel`                                     | Provides `[Description]` so tools and parameters can carry metadata for the LLM.                                      |
+| `System.Text.Json` + `Serialization`                        | Serialises enums as `snake_case` strings on the wire (`Region.US` → `"us"`).                                          |
+
 ### Section 1 - Authentication: getting a 2-legged token
 
-APS uses OAuth 2.0. For server-to-server access, you request a token using your client ID and secret. The token expires after 1 hour, so we cache it and refresh automatically:
+APS uses OAuth 2.0. For server-to-server access, you request a token using your client ID and secret. The token expires after 1 hour, so we cache it and refresh automatically.
 
-```javascript
+::: code-group
+
+```javascript [Node.js — aps-server.js]
 const { APS_CLIENT_ID, APS_CLIENT_SECRET } = process.env;
 
 if (!APS_CLIENT_ID || !APS_CLIENT_SECRET) {
@@ -141,11 +233,66 @@ async function getToken() {
 }
 ```
 
-Every tool handler calls `getToken()` before making an API request. If the token is still valid it is returned from cache; if it has expired a new one is fetched transparently.
+```csharp [.NET — ApsServer.cs]
+public sealed class ApsTokenProvider
+{
+    private readonly AuthenticationClient _authClient;
+    private readonly string _clientId;
+    private readonly string _clientSecret;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private string? _cachedToken;
+    private DateTimeOffset _expiresAt = DateTimeOffset.MinValue;
 
-To pass the token to SDK clients, wrap it in a `StaticAuthenticationProvider`. Add this **directly after the `getToken()` function**:
+    public ApsTokenProvider(AuthenticationClient authClient, IConfiguration config)
+    {
+        _authClient = authClient;
+        _clientId = config["APS_CLIENT_ID"]
+            ?? throw new InvalidOperationException("Missing APS_CLIENT_ID in environment.");
+        _clientSecret = config["APS_CLIENT_SECRET"]
+            ?? throw new InvalidOperationException("Missing APS_CLIENT_SECRET in environment.");
+    }
 
-```javascript
+    public async Task<string> GetTokenAsync(CancellationToken cancellationToken = default)
+    {
+        if (_cachedToken is not null && DateTimeOffset.UtcNow < _expiresAt.AddSeconds(-60))
+            return _cachedToken;
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_cachedToken is not null && DateTimeOffset.UtcNow < _expiresAt.AddSeconds(-60))
+                return _cachedToken;
+
+            var token = await _authClient.GetTwoLeggedTokenAsync(
+                _clientId,
+                _clientSecret,
+                new List<Scopes> { Scopes.DataRead, Scopes.DataWrite, Scopes.BucketRead, Scopes.BucketCreate });
+
+            _cachedToken = token.AccessToken;
+            _expiresAt = DateTimeOffset.UtcNow.AddSeconds((double)(token.ExpiresIn ?? 3600));
+            Console.WriteLine("APS token refreshed.");
+            return _cachedToken!;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+}
+```
+
+:::
+
+Every tool handler calls the token helper before making an API request. If the token is still valid it is returned from cache; if it has expired a new one is fetched transparently.
+
+- **Node.js** — `getToken()` is a module-level function with the cache held in two closure variables.
+- **.NET** — `ApsTokenProvider` is registered as a DI singleton so every tool gets the same cached token. The `SemaphoreSlim` guards the cache against concurrent refreshes when multiple tool calls land at the same time. `IConfiguration` is populated automatically from User Secrets when running in Development.
+
+To expose the SDK clients to your tools:
+
+::: code-group
+
+```javascript [Node.js — aps-server.js]
 // Helper factory: creates a fresh OSS client with the current token
 async function getOssClient() {
   return new OssClient({
@@ -154,17 +301,38 @@ async function getOssClient() {
 }
 ```
 
+```csharp [.NET — ApsServer.cs]
+builder.Services.AddSingleton<SDKManager>(_ =>
+    SdkManagerBuilder.Create()
+        .Add(new ApsConfiguration())
+        .Add(ResiliencyConfiguration.CreateDefault())
+        .Build());
+
+builder.Services.AddSingleton<AuthenticationClient>(sp =>
+    new AuthenticationClient(sp.GetRequiredService<SDKManager>()));
+
+builder.Services.AddSingleton<OssClient>(sp =>
+    new OssClient(sp.GetRequiredService<SDKManager>()));
+
+builder.Services.AddSingleton<ApsTokenProvider>();
+```
+
+:::
+
+- **Node.js** — A fresh `OssClient` is created per tool call because `StaticAuthenticationProvider` binds to a snapshot of the token; building a new client picks up the latest one transparently.
+- **.NET** — The `OssClient` is registered as a singleton because the .NET SDK accepts the token at the call site (e.g. `oss.GetBucketsAsync(accessToken: ...)`) rather than baking it into the client.
+
 ### Section 2 - Tool: list your OSS buckets
 
-OSS (Object Storage Service) is where applications store raw design files. Translation results are stored by the Model Derivative service. This tool lists all buckets belonging to your application. Using `OssClient` from the SDK, there are no manual URLs or `Authorization` headers.
+OSS (Object Storage Service) is where applications store raw design files. Translation results are stored by the Model Derivative service. This tool lists all buckets belonging to your application. Using the OSS SDK there are no manual URLs or `Authorization` headers.
 
 We'll register one tool here:
 
 - **`list_buckets`**: takes a `region` and returns all OSS buckets belonging to your APS application in that region, showing each bucket's key, retention policy, and creation date.
 
-Add this **below `getOssClient()`**, at the top level of the file. This creates the `createServer()` factory with the first tool registered inside it:
+::: code-group
 
-```javascript
+```javascript [Node.js — aps-server.js]
 function createServer() {
   const server = new McpServer({ name: "devcon-aps-server", version: "1.0.0" });
 
@@ -206,6 +374,37 @@ function createServer() {
 }
 ```
 
+```csharp [.NET — ApsServer.cs]
+[McpServerToolType]
+public class ApsTools
+{
+    [McpServerTool(Name = "list_buckets"),
+     Description("Lists all OSS storage buckets belonging to this APS application")]
+    public static async Task<string> ListBuckets(
+        ApsTokenProvider tokens,
+        OssClient oss,
+        [Description("Data center region to list buckets from")] Region region)
+    {
+        var accessToken = await tokens.GetTokenAsync();
+        var data = await oss.GetBucketsAsync(accessToken: accessToken, region: region);
+        var items = data.Items ?? new List<BucketsItems>();
+        if (items.Count == 0)
+            return "No buckets found. Create one first.";
+
+        var lines = items.Select(b =>
+            $"{b.BucketKey} ({b.PolicyKey}, created: {DateTimeOffset.FromUnixTimeMilliseconds(b.CreatedDate ?? 0L):yyyy-MM-dd})");
+        return string.Join("\n", lines);
+    }
+
+    // see Section 3
+}
+```
+
+:::
+
+- **Node.js** — `region` is a Zod enum, validated before the handler runs.
+- **.NET** — `Region` is an SDK-provided enum; the MCP SDK turns it into a JSON schema `enum` automatically. `ApsTokenProvider` and `OssClient` are resolved from the DI container as method parameters — anything not marked with `[Description]` is treated as an injected service.
+
 ### Section 3 - Tool: create a bucket
 
 With `list_buckets` in place (probably returning empty on a fresh account), the next piece is creating a bucket to store objects in.
@@ -222,9 +421,11 @@ The `policyKey` controls retention:
 | `temporary`  | 30 days    |
 | `persistent` | Indefinite |
 
-Add this **inside `createServer()`**, right after the `list_buckets` tool registration (replace the `// see Section 3` comment):
+Add this **next to the `list_buckets` tool** — inside `createServer()` for Node.js, inside `ApsTools` for .NET (replace the `// see Section 3` comment):
 
-```javascript
+::: code-group
+
+```javascript [Node.js — aps-server.js]
 server.registerTool(
   "create_bucket",
   {
@@ -268,13 +469,42 @@ server.registerTool(
 );
 ```
 
+```csharp [.NET — ApsServer.cs]
+[McpServerTool(Name = "create_bucket"), Description("Creates a new OSS storage bucket")]
+public static async Task<string> CreateBucket(
+    ApsTokenProvider tokens,
+    OssClient oss,
+    [Description("Unique key for the bucket. Lowercase letters, numbers, and dashes only.")] string bucket_key,
+    [Description("Retention policy: transient (24h), temporary (30 days), persistent (indefinite)")] PolicyKey policy,
+    [Description("Data center region for the bucket")] Region region)
+{
+    try
+    {
+        var accessToken = await tokens.GetTokenAsync();
+        await oss.CreateBucketAsync(
+            accessToken: accessToken,
+            xAdsRegion: region,
+            bucketsPayload: new CreateBucketsPayload
+            {
+                BucketKey = bucket_key,
+                PolicyKey = policy,
+            });
+        return $"Bucket '{bucket_key}' created with policy '{policy.ToString().ToLowerInvariant()}'.";
+    }
+    catch (Exception ex)
+    {
+        return $"Error: {ex.Message}";
+    }
+}
+```
+
+:::
+
 ### Section 4 - Create the HTTP server and start on port 3001
 
-Because each `McpServer` instance can only handle one active transport, we use the `createServer()` factory pattern, a fresh server (and transport) per HTTP request.
+::: code-group
 
-Add this **at the bottom of `aps-server.js`**, after the `createServer()` function:
-
-```javascript
+```javascript [Node.js — aps-server.js]
 const httpServer = http.createServer(async (req, res) => {
   if (req.url !== "/mcp") {
     res.writeHead(404).end("Not found");
@@ -296,13 +526,50 @@ httpServer.listen(3001, () => {
 });
 ```
 
-[View complete `aps-server.js` in Source Code →](/code-states#state-4:aps-server.js)
+```csharp [.NET — ApsServer.cs]
+public class ApsServer
+{
+    public static async Task Main(string[] args)
+    {
+        var builder = WebApplication.CreateBuilder(args);
+
+        builder.Services.Configure<JsonSerializerOptions>(o =>
+            o.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower)));
+
+        // DI registrations from Section 1 go here (SDKManager, AuthenticationClient,
+        // OssClient, ApsTokenProvider)
+
+        builder.Services
+            .AddMcpServer(o =>
+            {
+                o.ServerInfo = new() { Name = "devcon-aps-server", Version = "1.0.0" };
+            })
+            .WithHttpTransport(options => options.Stateless = true)
+            .WithTools<ApsTools>();
+
+        var app = builder.Build();
+        app.Urls.Add("http://localhost:3001");
+        app.MapMcp("/mcp");
+
+        Console.WriteLine("APS MCP server running at http://localhost:3001/mcp");
+
+        await app.RunAsync();
+    }
+}
+```
+
+:::
+
+- **Node.js** — Because each `McpServer` instance can only handle one active transport, we use the `createServer()` factory pattern, a fresh server (and transport) per HTTP request.
+- **.NET** — `WithHttpTransport(options => options.Stateless = true)` gives each request its own session; no factory needed. The `JsonStringEnumConverter` lowercases enum names so the schema sent to clients matches the `Region`/`PolicyKey` values.
+
+[View complete `aps-server.js` in Source Code →](/code-states#state-4:aps-server.js) · [View complete `ApsServer.cs` in Source Code →](/code-states#state-4-dotnet:ApsServer.cs)
 
 ## Connect VS Code Copilot to the APS Server
 
-Instead of routing APS calls through `server.js`, you connect VS Code Copilot **directly** to `aps-server.js` as a second MCP server. This is MCP's one-to-many model: one client, multiple servers, all tools available in one place.
+Instead of routing APS calls through the workshop server, you connect VS Code Copilot **directly** to the APS server as a second MCP server. This is MCP's one-to-many model: one client, multiple servers, all tools available in one place.
 
-Open `.vscode/mcp.json` and add the APS server alongside the existing workshop server:
+Open `.vscode/mcp.json` and add the APS server alongside the existing workshop server. The configuration is **identical for both stacks** — the client only sees URLs.
 
 ```json
 {
@@ -321,19 +588,31 @@ Open `.vscode/mcp.json` and add the APS server alongside the existing workshop s
 
 That's it. VS Code Copilot now connects to both servers on startup and merges their tools into a single unified set. No delegating tools, no proxy layer, each server owns its own tools.
 
-[View complete `server.js` in Source Code →](/code-states#state-4:server.js)
+[View complete `server.js` in Source Code →](/code-states#state-4:server.js) · [View complete `Server.cs` in Source Code →](/code-states#state-4-dotnet:Server.cs)
 
 ## Run Everything
 
-Start the servers:
+Start each server in its own terminal:
 
-```bash
+::: code-group
+
+```bash [Node.js]
 # Terminal 1 - APS server (requires .env with your credentials)
 node aps-server.js
 
 # Terminal 2 - workshop server
 node server.js
 ```
+
+```bash [.NET]
+# Terminal 1 - APS server (uses the StartupObject set in DevconWorkshop.csproj)
+dotnet run
+
+# Terminal 2 - workshop server (override StartupObject to run Server.cs)
+dotnet run -p:StartupObject=DevconWorkshop.Server
+```
+
+:::
 
 Run **MCP: List Servers → Start** in the Command Palette for both servers.
 
@@ -369,7 +648,10 @@ Autodesk's sample `aps-mcp-server-nodejs` uses **Secure Service Accounts (SSA)**
                 VS Code Copilot
               ┌────────┴────────┐
               ↓                 ↓
-        server.js :3000   aps-server.js :3001
+        Workshop server     APS server
+            :3000              :3001
+       (server.js or      (aps-server.js or
+        Server.cs)         ApsServer.cs)
               ↓                 ↓
          Open-Meteo        APS API (OSS)
           (HTTPS)        ├── list_buckets
