@@ -12,7 +12,7 @@ Autodesk has been actively investing in MCP. Here is the landscape as of 2026:
 | Official AEC Data Model MCP server (.NET) | [github.com/autodesk-platform-services/aps-aecdm-mcp-dotnet](https://github.com/autodesk-platform-services/aps-aecdm-mcp-dotnet)   | Public, experimental   |
 | Autodesk-hosted MCP servers (enterprise)  | [autodesk.com/solutions/autodesk-ai/autodesk-mcp-servers](https://www.autodesk.com/solutions/autodesk-ai/autodesk-mcp-servers)     | Announced, coming soon |
 
-The official Node.js server exposes tools for navigating **Autodesk Forma (ex AutodeskConstruction Cloud)**: listing projects, browsing issues, accessing documents. It uses **Secure Service Accounts (SSA)** and is designed as a **stdio subprocess** for tools like Claude Desktop and Cursor.
+The official Node.js server exposes tools for navigating **Autodesk Forma (ex Autodesk Construction Cloud)**: listing projects, browsing issues, accessing documents. It uses **Secure Service Accounts (SSA)** and is designed as a **stdio subprocess** for tools like Claude Desktop and Cursor.
 
 That architecture doesn't fit what we've been building. Our system is HTTP-first. More importantly, Forma data (projects, issues, folders) requires **3-legged authentication**. The user must log in, because Forma resources are user-scoped, not app-scoped. We cover that in [Chapter 4](./4-three-legged-aps.md).
 
@@ -21,8 +21,8 @@ That architecture doesn't fit what we've been building. Our system is HTTP-first
 We build a standalone APS MCP server, run it on port 3001, and connect VS Code Copilot directly to it, alongside your existing workshop server. This demonstrates MCP's **one-to-many** architecture: a single client (VS Code Copilot) connects to multiple independent MCP servers and sees all their tools as one unified set.
 
 ```
-VS Code Copilot → server.js / Server.cs        :3000 → Open-Meteo API
-               → aps-server.js / ApsServer.cs  :3001 → APS API (OSS)
+VS Code Copilot → server.js / Server.cs / server.py            :3000 → Open-Meteo API
+               → aps-server.js / ApsServer.cs / aps-server.py  :3001 → APS API (OSS)
 ```
 
 ## Set Up Credentials
@@ -35,8 +35,6 @@ Your project folder should look like this before adding credentials:
 
 ```text [Node.js]
 devcon-workshop/
-├── .vscode/
-│   └── mcp.json
 ├── node_modules/
 ├── server.js
 ├── package.json
@@ -45,19 +43,20 @@ devcon-workshop/
 
 ```text [.NET]
 devcon-workshop/
-├── .vscode/
-│   └── mcp.json
-├── Properties/
-│   └── launchSettings.json
-├── appsettings.Development.json
-├── appsettings.json
 ├── DevconWorkshop.csproj
 └── Server.cs
 ```
 
+```text [Python]
+devcon-workshop/
+├── .venv/
+├── requirements.txt
+└── server.py
+```
+
 :::
 
-Store your APS client ID and secret. The two stacks use different mechanisms — `.env` for Node.js, **user-secrets** for .NET — but both keep credentials outside source control.
+Store your APS client ID and secret. The three stacks use different mechanisms — `.env` for Node.js and Python, **user-secrets** for .NET — but all keep credentials outside source control.
 
 ::: code-group
 
@@ -72,6 +71,11 @@ dotnet user-secrets set "APS_CLIENT_ID" "your-client-id-here"
 dotnet user-secrets set "APS_CLIENT_SECRET" "your-client-secret-here"
 ```
 
+```bash [Python — .env (new file in devcon-workshop)]
+APS_CLIENT_ID="your-client-id-here"
+APS_CLIENT_SECRET="your-client-secret-here"
+```
+
 :::
 
 These credentials were generated in [Prerequisites](./prerequisites#aps-account-credentials-setup) when you created your APS application credentials.
@@ -79,8 +83,10 @@ These credentials were generated in [Prerequisites](./prerequisites#aps-account-
 > **Node.js — Never commit `.env` to git.** Add it to `.gitignore`.
 >
 > **.NET — `dotnet user-secrets`** stores values under your user profile (outside the project folder), so they are never accidentally checked in. They are read by `IConfiguration` automatically when running in Development.
+>
+> **Python — Never commit `.env` to git.** Add it to `.gitignore`. The `python-dotenv` package loads it into environment variables via `load_dotenv()`.
 
-Install the credential loader (Node.js only) and the APS SDK packages:
+Install the credential loader (Node.js and Python) and — for Node.js and .NET — the APS SDK packages. The Python track calls the APS REST API directly with `httpx` (already installed in Chapter 2):
 
 ::: code-group
 
@@ -95,6 +101,11 @@ dotnet add package Autodesk.Authentication --version 2.0.1
 dotnet add package Autodesk.Oss --version 2.3.3
 ```
 
+```bash [Python]
+pip install python-dotenv
+# httpx was already installed in Chapter 2; 
+```
+
 :::
 
 | Package                                                                                      | Stack   | What it covers                                 |
@@ -106,10 +117,12 @@ dotnet add package Autodesk.Oss --version 2.3.3
 | [`Autodesk.SDKManager`](https://www.nuget.org/packages/Autodesk.SDKManager)                  | .NET    | Shared SDK manager and DI plumbing             |
 | [`Autodesk.Authentication`](https://www.nuget.org/packages/Autodesk.Authentication)          | .NET    | 2-legged and 3-legged OAuth tokens             |
 | [`Autodesk.Oss`](https://www.nuget.org/packages/Autodesk.Oss)                                | .NET    | Object Storage Service (buckets and objects)   |
+| [`python-dotenv`](https://pypi.org/project/python-dotenv/)                                   | Python  | Loads `.env` into environment variables        |
+| [`httpx`](https://pypi.org/project/httpx/)                                                   | Python  | Async HTTP client — calls the APS REST API directly |
 
 ## Build the APS MCP Server
 
-In Node.js, create a new file called `aps-server.js`. In .NET, add a new file called `ApsServer.cs` alongside the existing `Server.cs`.
+In Node.js, create a new file called `aps-server.js`. In .NET, add a new file called `ApsServer.cs` alongside the existing `Server.cs`. In Python, create a new file called `aps-server.py`.
 
 The APS server handles authentication automatically — it fetches a 2-legged access token on demand and refreshes it when expired. It then exposes APS capabilities as MCP tools.
 
@@ -117,8 +130,6 @@ The APS server handles authentication automatically — it fetches a 2-legged ac
 
 ```text [Node.js]
 devcon-workshop/
-├── .vscode/
-│   └── mcp.json
 ├── node_modules/
 ├── .env
 ├── aps-server.js     ← new
@@ -129,15 +140,18 @@ devcon-workshop/
 
 ```text [.NET]
 devcon-workshop/
-├── .vscode/
-│   └── mcp.json
-├── Properties/
-│   └── launchSettings.json
-├── appsettings.Development.json
-├── appsettings.json
 ├── ApsServer.cs       ← new
 ├── DevconWorkshop.csproj
 └── Server.cs
+```
+
+```text [Python]
+devcon-workshop/
+├── .venv/
+├── .env
+├── aps-server.py      ← new
+├── requirements.txt
+└── server.py
 ```
 
 :::
@@ -171,6 +185,19 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 ```
 
+```python [Python — aps-server.py]
+import asyncio
+import os
+import time
+from datetime import datetime
+from typing import Annotated, Literal, cast
+
+import httpx
+from dotenv import load_dotenv
+from mcp.server.fastmcp import FastMCP
+from pydantic import Field
+```
+
 :::
 
 **Node.js — what each import does**
@@ -196,6 +223,20 @@ using System.Text.Json.Serialization;
 | `ModelContextProtocol.Server`                               | The MCP SDK surface — `AddMcpServer`, `WithHttpTransport`, `[McpServerTool]`, `[McpServerToolType]`.                  |
 | `System.ComponentModel`                                     | Provides `[Description]` so tools and parameters can carry metadata for the LLM.                                      |
 | `System.Text.Json` + `Serialization`                        | Serialises enums as `snake_case` strings on the wire (`Region.US` → `"us"`).                                          |
+
+**Python — what each import does**
+
+| Import                       | What it does                                                                                                       |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `asyncio`                    | Provides `asyncio.Lock` to guard the token cache against concurrent refreshes.                                     |
+| `os`                         | Reads `APS_CLIENT_ID` / `APS_CLIENT_SECRET` from the environment.                                                  |
+| `time`                       | `time.monotonic()` drives the token expiry check.                                                                  |
+| `datetime`                   | Formats the bucket creation timestamp returned by OSS.                                                             |
+| `Annotated`, `Literal`, `cast` | Typing helpers — `Literal` constrains `region`/`policy`; `cast` narrows JSON values for the type checker.        |
+| `httpx`                      | Async HTTP client. Calls the APS token and OSS REST endpoints directly — no APS SDK in the Python track.           |
+| `load_dotenv` (python-dotenv) | Loads `APS_CLIENT_ID` and `APS_CLIENT_SECRET` from your `.env` file into the environment.                         |
+| `FastMCP`                    | Creates the APS MCP server instance and exposes it over Streamable HTTP — same pattern as the workshop server.     |
+| `Field` (Pydantic)           | Supplies the description metadata for each tool parameter.                                                          |
 
 ### Section 1 - Authentication: getting a 2-legged token
 
@@ -281,12 +322,58 @@ public sealed class ApsTokenProvider
 }
 ```
 
+```python [Python — aps-server.py]
+load_dotenv()
+
+APS_CLIENT_ID = os.getenv("APS_CLIENT_ID")
+APS_CLIENT_SECRET = os.getenv("APS_CLIENT_SECRET")
+if not APS_CLIENT_ID or not APS_CLIENT_SECRET:
+    raise RuntimeError("Missing APS_CLIENT_ID or APS_CLIENT_SECRET in environment.")
+
+mcp = FastMCP("devcon-aps-server", stateless_http=True)
+mcp.settings.port = 3001
+mcp.settings.streamable_http_path = "/mcp"
+
+Region = Literal["US", "EMEA", "AUS", "CAN", "DEU", "IND", "JPN", "GBR"]
+
+# Auth: 2-legged token with auto-refresh
+_cached_token: str | None = None
+_token_expires_at: float = 0.0
+_token_lock = asyncio.Lock()
+
+
+async def get_token() -> str:
+    global _cached_token, _token_expires_at
+    async with _token_lock:
+        # Return cached token if still valid (with 60s buffer)
+        if _cached_token and time.monotonic() < _token_expires_at - 60:
+            return _cached_token
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                "https://developer.api.autodesk.com/authentication/v2/token",
+                data={
+                    "grant_type": "client_credentials",
+                    "client_id": APS_CLIENT_ID,
+                    "client_secret": APS_CLIENT_SECRET,
+                    "scope": "bucket:read bucket:create data:read data:write",
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        _cached_token = data["access_token"]
+        _token_expires_at = time.monotonic() + data["expires_in"]
+        print("APS token refreshed.")
+        assert _cached_token is not None
+        return _cached_token
+```
+
 :::
 
 Every tool handler calls the token helper before making an API request. If the token is still valid it is returned from cache; if it has expired a new one is fetched transparently.
 
 - **Node.js** — `getToken()` is a module-level function with the cache held in two closure variables.
 - **.NET** — `ApsTokenProvider` is registered as a DI singleton so every tool gets the same cached token. The `SemaphoreSlim` guards the cache against concurrent refreshes when multiple tool calls land at the same time. `IConfiguration` is populated automatically from User Secrets when running in Development.
+- **Python** — `get_token()` is a module-level async function with the cache held in two module globals. The `asyncio.Lock` is the equivalent of .NET's `SemaphoreSlim` — it serialises concurrent refreshes. Without an APS SDK, the token is fetched with a direct `POST` to the APS authentication endpoint and the scopes are passed as a space-separated string.
 
 To expose the SDK clients to your tools:
 
@@ -317,10 +404,16 @@ builder.Services.AddSingleton<OssClient>(sp =>
 builder.Services.AddSingleton<ApsTokenProvider>();
 ```
 
+```python [Python — aps-server.py]
+# No SDK client to wire up — each tool opens its own httpx.AsyncClient and calls
+# the APS REST API directly, passing the token from get_token() as a Bearer header.
+```
+
 :::
 
 - **Node.js** — A fresh `OssClient` is created per tool call because `StaticAuthenticationProvider` binds to a snapshot of the token; building a new client picks up the latest one transparently.
 - **.NET** — The `OssClient` is registered as a singleton because the .NET SDK accepts the token at the call site (e.g. `oss.GetBucketsAsync(accessToken: ...)`) rather than baking it into the client.
+- **Python** — There is no SDK client. Each tool opens an `httpx.AsyncClient`, calls `get_token()`, and sets the `Authorization: Bearer <token>` header on the request itself.
 
 ### Section 2 - Tool: list your OSS buckets
 
@@ -400,10 +493,42 @@ public class ApsTools
 }
 ```
 
+```python [Python — aps-server.py]
+@mcp.tool(description="Lists all OSS storage buckets belonging to this APS application")
+async def list_buckets(
+    region: Annotated[
+        Region,
+        Field(description="Data center region to list buckets from"),
+    ],
+) -> str:
+    token = await get_token()
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(
+                "https://developer.api.autodesk.com/oss/v2/buckets",
+                params={"region": region},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            resp.raise_for_status()
+            items: list[dict[str, object]] = resp.json().get("items") or []
+    except httpx.HTTPStatusError as e:
+        return f"Error: {e.response.text}"
+    if not items:
+        return "No buckets found. Create one first."
+    lines = [
+        f"{b['bucketKey']} ({b['policyKey']}, created: {datetime.fromtimestamp(cast(int, b['createdDate']) / 1000).date()})"
+        for b in items
+    ]
+    return "\n".join(lines)
+
+# see Section 3
+```
+
 :::
 
 - **Node.js** — `region` is a Zod enum, validated before the handler runs.
 - **.NET** — `Region` is an SDK-provided enum; the MCP SDK turns it into a JSON schema `enum` automatically. `ApsTokenProvider` and `OssClient` are resolved from the DI container as method parameters — anything not marked with `[Description]` is treated as an injected service.
+- **Python** — `region` is the `Region` type alias (`Literal[...]` of the eight data-center codes); FastMCP turns it into a JSON schema `enum` automatically. The bucket list comes straight from the OSS REST endpoint, and `raise_for_status()` routes any HTTP error into the friendly `Error: ...` response.
 
 ### Section 3 - Tool: create a bucket
 
@@ -498,6 +623,44 @@ public static async Task<string> CreateBucket(
 }
 ```
 
+```python [Python — aps-server.py]
+@mcp.tool(description="Creates a new OSS storage bucket")
+async def create_bucket(
+    bucket_key: Annotated[
+        str,
+        Field(
+            description="Unique key for the bucket. Lowercase letters, numbers, and dashes only.",
+        ),
+    ],
+    policy: Annotated[
+        Literal["transient", "temporary", "persistent"],
+        Field(
+            description="Retention policy: transient (24h), temporary (30 days), persistent (indefinite)",
+        ),
+    ],
+    region: Annotated[
+        Region,
+        Field(description="Data center region for the bucket"),
+    ],
+) -> str:
+    token = await get_token()
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                "https://developer.api.autodesk.com/oss/v2/buckets",
+                json={"bucketKey": bucket_key, "policyKey": policy},
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                    "x-ads-region": region,
+                },
+            )
+            resp.raise_for_status()
+        return f"Bucket '{bucket_key}' created with policy '{policy}'."
+    except httpx.HTTPStatusError as e:
+        return f"Error: {e.response.text}"
+```
+
 :::
 
 ### Section 4 - Create the HTTP server and start on port 3001
@@ -558,18 +721,28 @@ public class ApsServer
 }
 ```
 
+```python [Python — aps-server.py]
+if __name__ == "__main__":
+    print("APS MCP server running at http://localhost:3001/mcp")
+    try:
+        mcp.run(transport="streamable-http")
+    except KeyboardInterrupt:
+        print("\nServer stopped.")
+```
+
 :::
 
 - **Node.js** — Because each `McpServer` instance can only handle one active transport, we use the `createServer()` factory pattern, a fresh server (and transport) per HTTP request.
 - **.NET** — `WithHttpTransport(options => options.Stateless = true)` gives each request its own session; no factory needed. The `JsonStringEnumConverter` lowercases enum names so the schema sent to clients matches the `Region`/`PolicyKey` values.
+- **Python** — `stateless_http=True` (set in Section 1) gives each request its own session; no factory needed. The port (`3001`) and `/mcp` path were set on `mcp.settings`, and the `KeyboardInterrupt` guard prints a clean message on `Ctrl+C`.
 
-[View complete `aps-server.js` in Source Code →](/code-states#state-4:aps-server.js) · [View complete `ApsServer.cs` in Source Code →](/code-states#state-4-dotnet:ApsServer.cs)
+[View complete `aps-server.js` in Source Code →](/code-states#state-4:aps-server.js) · [View complete `ApsServer.cs` in Source Code →](/code-states#state-4-dotnet:ApsServer.cs) · [View complete `aps-server.py` in Source Code →](/code-states#state-4-python:aps-server.py)
 
 ## Connect VS Code Copilot to the APS Server
 
 Instead of routing APS calls through the workshop server, you connect VS Code Copilot **directly** to the APS server as a second MCP server. This is MCP's one-to-many model: one client, multiple servers, all tools available in one place.
 
-Open `.vscode/mcp.json` and add the APS server alongside the existing workshop server. The configuration is **identical for both stacks** — the client only sees URLs.
+Open `.vscode/mcp.json` and add the APS server alongside the existing workshop server. The configuration is **identical for all three stacks** — the client only sees URLs.
 
 ```json
 {
@@ -588,7 +761,7 @@ Open `.vscode/mcp.json` and add the APS server alongside the existing workshop s
 
 That's it. VS Code Copilot now connects to both servers on startup and merges their tools into a single unified set. No delegating tools, no proxy layer, each server owns its own tools.
 
-[View complete `server.js` in Source Code →](/code-states#state-4:server.js) · [View complete `Server.cs` in Source Code →](/code-states#state-4-dotnet:Server.cs)
+[View complete `server.js` in Source Code →](/code-states#state-4:server.js) · [View complete `Server.cs` in Source Code →](/code-states#state-4-dotnet:Server.cs) · [View complete `server.py` in Source Code →](/code-states#state-4-python:server.py)
 
 ## Run Everything
 
@@ -610,6 +783,14 @@ dotnet run
 
 # Terminal 2 - workshop server (override StartupObject to run Server.cs)
 dotnet run -p:StartupObject=DevconWorkshop.Server
+```
+
+```bash [Python]
+# Terminal 1 - APS server (requires .env with your credentials)
+python aps-server.py
+
+# Terminal 2 - workshop server
+python server.py
 ```
 
 :::
@@ -650,8 +831,9 @@ Autodesk's sample `aps-mcp-server-nodejs` uses **Secure Service Accounts (SSA)**
               ↓                 ↓
         Workshop server     APS server
             :3000              :3001
-       (server.js or      (aps-server.js or
-        Server.cs)         ApsServer.cs)
+      (server.js,        (aps-server.js,
+       Server.cs, or      ApsServer.cs, or
+       server.py)         aps-server.py)
               ↓                 ↓
          Open-Meteo        APS API (OSS)
           (HTTPS)        ├── list_buckets

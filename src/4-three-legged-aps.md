@@ -27,11 +27,11 @@ Once the token is stored, any MCP tool can use it to call the Autodesk API as th
 
 ## Credentials
 
-The **Traditional Web App** you created in the [Prerequisites](./prerequisites#aps-account-credentials-setup) supports both 2-legged and 3-legged OAuth, so no new application is needed. The callback URL (`http://localhost:3001/auth/callback`) was already configured during setup. We reuse the same `APS_CLIENT_ID` and `APS_CLIENT_SECRET` from Chapter 3 — your `.env` file for Node.js, your User Secrets store for .NET — for both flows.
+The **Traditional Web App** you created in the [Prerequisites](./prerequisites#aps-account-credentials-setup) supports both 2-legged and 3-legged OAuth, so no new application is needed. The callback URL (`http://localhost:3001/auth/callback`) was already configured during setup. We reuse the same `APS_CLIENT_ID` and `APS_CLIENT_SECRET` from Chapter 3 — your `.env` file for Node.js and Python, your User Secrets store for .NET — for both flows.
 
 ## Add 3-Legged OAuth to the APS Server
 
-In Node.js, edit `aps-server.js`. In .NET, edit `ApsServer.cs`. Both gain a place to hold the user token, a new `get_user_info` tool, and two HTTP routes for the OAuth flow.
+In Node.js, edit `aps-server.js`. In .NET, edit `ApsServer.cs`. In Python, edit `aps-server.py`. All gain a place to hold the user token, a new `get_user_info` tool, and two HTTP routes for the OAuth flow.
 
 ### Section 1 – Capture the user access token
 
@@ -80,12 +80,21 @@ public sealed class UserTokenProvider
 }
 ```
 
+```python [Python — aps-server.py]
+# After the existing environment-variable check near the top of the file:
+REDIRECT_URI = "http://localhost:3001/auth/callback"
+
+# User access token - None until the user completes the 3-legged login
+_user_access_token: str | None = None
+```
+
 :::
 
 - **Node.js** — A module-level `userAccessToken` variable is the cache; tools read it directly.
 - **.NET** — `UserTokenProvider` mirrors `ApsTokenProvider`. The user token is set when the OAuth callback exchanges the auth code, and read by the `get_user_info` tool through DI.
+- **Python** — A module-level `_user_access_token` global is the cache; the tool and callback read and write it directly (using `global` to assign).
 
-Register the new provider (and `HttpClient`, used by `get_user_info`) inside `Main`, alongside the existing services. Node.js needs no extra wiring — the closure handles it.
+Register the new provider (and `HttpClient`, used by `get_user_info`) inside `Main`, alongside the existing services. Node.js needs no extra wiring — the closure handles it. Python needs no DI wiring either, but it does pull in a few new imports for the OAuth routes.
 
 ::: code-group
 
@@ -96,12 +105,19 @@ builder.Services.AddSingleton<UserTokenProvider>();
 
 :::
 
-You'll also need an extra using at the top of `ApsServer.cs` for the `Authorization` header used by the new tool:
+You'll also need extra imports at the top of the file — for .NET, the `Authorization` header used by the new tool; for Python, the URL helper and the Starlette request/response types used by the OAuth routes (Starlette ships with the `mcp` package, so there is no new dependency to install):
 
 ::: code-group
 
 ```csharp [.NET — ApsServer.cs]
 using System.Net.Http.Headers;
+```
+
+```python [Python — aps-server.py]
+from urllib.parse import urlencode
+
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, RedirectResponse, Response
 ```
 
 :::
@@ -190,6 +206,26 @@ public static async Task<string> GetUserInfo(UserTokenProvider users, HttpClient
 }
 ```
 
+```python [Python — aps-server.py]
+@mcp.tool(
+    description="Returns the Autodesk profile of the currently logged-in user. The user must first authenticate by visiting http://localhost:3001/auth/login in their browser."
+)
+async def get_user_info() -> str:
+    if _user_access_token is None:
+        return "Not authenticated. Ask the user to open http://localhost:3001/auth/login in their browser to log in with Autodesk."
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(
+                "https://developer.api.autodesk.com/userinfo",
+                headers={"Authorization": f"Bearer {_user_access_token}"},
+            )
+            resp.raise_for_status()
+            user = resp.json()
+    except httpx.HTTPStatusError as e:
+        return f"Error: {e.response.text}"
+    return f"Name: {user['name']}\nEmail: {user['email']}\nAutodesk ID: {user['sub']}"
+```
+
 :::
 
 > **Note:** The `/userinfo` endpoint follows the [OpenID Connect UserInfo](https://openid.net/specs/openid-connect-core-1_0.html#UserInfo) standard. See the [OIDC UserInfo reference](https://aps.autodesk.com/en/docs/profile/v2/reference/restapireference/oidcuserinfo/) for full details.
@@ -202,7 +238,7 @@ The updated server handles three routes:
 - **`/auth/callback`**: receives the short-lived authorisation code from Autodesk after the user logs in, exchanges it for a user access token, and stores it.
 - **`/mcp`**: the existing MCP endpoint, unchanged.
 
-Replace the existing HTTP server block — `http.createServer(...)` plus `httpServer.listen(...)` for Node.js, or the section after `app.MapMcp("/mcp")` for .NET — with one that handles all three:
+Replace the existing HTTP server block — `http.createServer(...)` plus `httpServer.listen(...)` for Node.js, or the section after `app.MapMcp("/mcp")` for .NET — with one that handles all three. In Python, FastMCP keeps owning the `/mcp` route; you just add the two auth routes with the `@mcp.custom_route` decorator:
 
 ::: code-group
 
@@ -314,12 +350,57 @@ Console.WriteLine("APS MCP server running at http://localhost:3001/mcp");
 Console.WriteLine("Login at http://localhost:3001/auth/login");
 ```
 
+```python [Python — aps-server.py]
+@mcp.custom_route("/auth/login", methods=["GET"])
+async def auth_login(request: Request) -> RedirectResponse:
+    params = urlencode(
+        {
+            "response_type": "code",
+            "client_id": APS_CLIENT_ID,
+            "redirect_uri": REDIRECT_URI,
+            "scope": "data:read",
+        }
+    )
+    return RedirectResponse(
+        f"https://developer.api.autodesk.com/authentication/v2/authorize?{params}",
+        status_code=302,
+    )
+
+
+@mcp.custom_route("/auth/callback", methods=["GET"])
+async def auth_callback(request: Request) -> Response:
+    global _user_access_token
+    code = request.query_params.get("code")
+    if not code:
+        return Response("Missing authorization code.", status_code=400)
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                "https://developer.api.autodesk.com/authentication/v2/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": REDIRECT_URI,
+                },
+                auth=(cast(str, APS_CLIENT_ID), cast(str, APS_CLIENT_SECRET)),
+            )
+            resp.raise_for_status()
+    except httpx.HTTPStatusError as e:
+        return Response(f"Token exchange failed: {e.response.text}", status_code=500)
+    _user_access_token = resp.json()["access_token"]
+    print("User authenticated via 3-legged OAuth.")
+    return HTMLResponse(
+        "<h1>Login successful!</h1><p>Close this tab and return to VS Code.</p>"
+    )
+```
+
 :::
 
 - **Node.js** — A single `http.createServer` callback dispatches all three routes by `req.url`. The MCP transport is created fresh per request, as in Chapter 3.
 - **.NET** — `app.MapGet(...)` registers each route declaratively on the ASP.NET Core pipeline. The MCP endpoint mounted with `app.MapMcp("/mcp")` already coexists with these routes — no manual dispatch needed.
+- **Python** — `@mcp.custom_route(...)` registers each route on the Starlette app FastMCP runs underneath, sitting alongside the `/mcp` endpoint — no manual dispatch needed. The code-for-token exchange sends the client ID and secret as HTTP Basic auth (`auth=(...)`), and the `global _user_access_token` line lets the callback write the cached token.
 
-[View complete `aps-server.js` in Source Code →](/code-states#state-5:aps-server.js) · [View complete `ApsServer.cs` in Source Code →](/code-states#state-5-dotnet:ApsServer.cs)
+[View complete `aps-server.js` in Source Code →](/code-states#state-5:aps-server.js) · [View complete `ApsServer.cs` in Source Code →](/code-states#state-5-dotnet:ApsServer.cs) · [View complete `aps-server.py` in Source Code →](/code-states#state-5-python:aps-server.py)
 
 ## Log In and Test
 
@@ -341,6 +422,14 @@ dotnet run
 
 # Terminal 2 - workshop server (override StartupObject to run Server.cs)
 dotnet run -p:StartupObject=DevconWorkshop.Server
+```
+
+```bash [Python]
+# Terminal 1 - APS server (now also handles OAuth routes)
+python aps-server.py
+
+# Terminal 2 - workshop server
+python server.py
 ```
 
 :::

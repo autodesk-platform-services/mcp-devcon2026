@@ -20,10 +20,10 @@ hero:
 
 features:
   - title: "Prerequisites"
-    details: Set up Node.js or .NET, VS Code, GitHub Copilot, and your Autodesk APS account before starting.
+    details: Set up Node.js, .NET, or Python, VS Code, GitHub Copilot, and your Autodesk APS account before starting.
     link: /prerequisites
   - title: "1 - Establishing MCP Communication"
-    details: Build an MCP server in Node.js or .NET and connect it to VS Code Copilot. Learn the protocol fundamentals.
+    details: Build an MCP server in Node.js, .NET, or Python and connect it to VS Code Copilot. Learn the protocol fundamentals.
     link: /1-establishing-mcp-communication
   - title: "2 - Linking with External Tools"
     details: Extend your server with a filesystem tool and a live weather API. Introduce MCP chaining with a second server.
