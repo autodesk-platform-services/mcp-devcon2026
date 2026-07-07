@@ -500,7 +500,7 @@ dotnet add package Google.GenAI --version 1.7.0
 ```
 
 ```bash [Python]
-pip install google-genai
+pip install "google-genai>=2.0.0"
 ```
 
 :::
