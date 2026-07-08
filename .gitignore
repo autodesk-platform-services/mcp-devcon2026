@@ -1,18 +1,6 @@
-# Environment
-.env
-
-# Dependencies
-node_modules/
-
 # VitePress
 .vitepress/cache/
 .vitepress/dist/
-
-# Logs
-*.log
-
-# Firebase
-.firebase/
 
 # Editor
 .vscode/
@@ -93,3 +81,12 @@ obj/
 
 # macOS
 .DS_Store
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
