@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join, relative, extname } from "node:path";
+import { extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
@@ -99,6 +99,55 @@ const STATE_META = [
       "C# Agent.cs with system prompt for AEC professionals and interactive REPL loop",
     chapter: "5",
   },
+  {
+    id: "state-1-python",
+    label: "1 - Core server (Python)",
+    description:
+      "Python MCP server with add + greet tools, connected via VS Code",
+    chapter: "1",
+  },
+  {
+    id: "state-2-python",
+    label: "1 - Cost estimator challenge (Python)",
+    description:
+      "Python MCP server adding the estimate_cost tool, connected via VS Code",
+    chapter: "1",
+  },
+  {
+    id: "state-3-python",
+    label: "2 - Weather tool (Python)",
+    description:
+      "Python MCP server adding get_weather tool via Open-Meteo HTTP APIs, connected via VS Code",
+    chapter: "2",
+  },
+  {
+    id: "state-4-python",
+    label: "3 - Autodesk APS (2-legged) (Python)",
+    description:
+      "Python MCP server (weather) + standalone aps-server (OSS: list + create buckets), both in mcp.json",
+    chapter: "3",
+  },
+  {
+    id: "state-5-python",
+    label: "4 - User Authentication with APS (3-legged) (Python)",
+    description:
+      "Python APS MCP server with list_buckets, create_bucket, get_user_info + 3-legged OAuth routes",
+    chapter: "4",
+  },
+  {
+    id: "state-6-python",
+    label: "5 - Advanced (client.py + agent.py) (Python)",
+    description:
+      "Python MCP client calling all workshop tools + Gemini-powered agent.py",
+    chapter: "5",
+  },
+  {
+    id: "state-7-python",
+    label: "5 - Challenges (system prompt + REPL) (Python)",
+    description:
+      "Python agent.py with system prompt for AEC professionals and interactive REPL loop",
+    chapter: "5",
+  }
 ];
 
 const LANG_MAP = {
@@ -108,6 +157,7 @@ const LANG_MAP = {
   ".env": "bash",
   ".cs": "csharp",
   ".csproj": "xml",
+  ".py": "python",
 };
 
 // Build artifacts and OS noise we never want to show on the Source Code page.
@@ -117,6 +167,11 @@ const IGNORE_NAMES = new Set([
   "obj",
   ".DS_Store",
   ".vscode",
+  ".venv",
+  "__pycache__",
+  ".mypy_cache",
+  ".pytest_cache",
+  ".ruff_cache",
 ]);
 
 function walkDir(dir, baseDir) {
@@ -151,7 +206,7 @@ export default {
 
     const highlighter = await createHighlighter({
       themes: ["github-light", "github-dark"],
-      langs: ["javascript", "json", "bash", "markdown", "csharp", "xml"],
+      langs: ["javascript", "json", "bash", "markdown", "csharp", "xml", "python"],
     });
 
     const states = STATE_META.map((meta) => {

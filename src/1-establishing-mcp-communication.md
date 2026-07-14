@@ -1,8 +1,8 @@
 # Establishing MCP Communication
 
-_Build an MCP Server in Node.js or .NET and connect it to VS Code Copilot_
+_Build an MCP Server in Node.js, .NET, or Python and connect it to VS Code Copilot_
 
-This workshop is available in two languages. Use the tabs on each code block to switch between the **Node.js** and **.NET** implementation. The MCP protocol, the VS Code client configuration, and the workflow are identical — only the SDK and language change.
+This workshop is available in three languages. Use the tabs on each code block to switch between the **Node.js**, **.NET**, and **Python** implementations. The MCP protocol, the VS Code client configuration, and the workflow are identical — only the SDK and language change.
 
 ## Project Setup
 
@@ -23,6 +23,14 @@ npm init -y
 
 ```bash [.NET]
 dotnet new web -n DevconWorkshop -o .
+```
+
+```bash [Python]
+python -m venv .venv
+# macOS/Linux:
+source .venv/bin/activate
+# Windows:
+.venv\Scripts\activate
 ```
 
 :::
@@ -55,11 +63,17 @@ dotnet new web -n DevconWorkshop -o .
 </Project>
 ```
 
+```text [Python — requirements.txt]
+mcp>=1.27.0
+```
+
 :::
 
 > **Node.js — Why `"type": "module"`?** The MCP SDK uses ES module syntax (`import`/`export`). Without this flag Node.js will reject it. If your `package.json` already contains `"type": "commonjs"` or any other value, replace that line, don't add a second `"type"` entry.
 
 > **.NET — Why `Microsoft.NET.Sdk.Web`?** The MCP server runs on top of ASP.NET Core's HTTP pipeline. The Web SDK gives us `WebApplication.CreateBuilder` and the routing infrastructure needed to expose the `/mcp` endpoint.
+
+> **Python — Why a virtual environment?** A `.venv` keeps the workshop's dependencies isolated from your global Python install. Activate it before installing anything (your prompt will show `(.venv)`), and the `mcp` package and its dependencies stay scoped to this project. Requires Python 3.10 or newer.
 
 ### Step 4 - Install dependencies
 
@@ -73,6 +87,10 @@ npm install @modelcontextprotocol/sdk@latest zod@latest
 dotnet add package ModelContextProtocol.AspNetCore --version 1.3.0
 ```
 
+```bash [Python]
+pip install -r requirements.txt
+```
+
 :::
 
 | Package                           | Link                                                                                              | Purpose                                                  |
@@ -80,6 +98,7 @@ dotnet add package ModelContextProtocol.AspNetCore --version 1.3.0
 | `@modelcontextprotocol/sdk`       | [@modelcontextprotocol/sdk](https://www.npmjs.com/package/@modelcontextprotocol/sdk)              | Anthropic's official MCP SDK - handles the full protocol |
 | `zod`                             | [zod](https://www.npmjs.com/package/zod)                                                          | Schema validation for tool inputs                        |
 | `ModelContextProtocol.AspNetCore` | [ModelContextProtocol.AspNetCore](https://www.nuget.org/packages/ModelContextProtocol.AspNetCore) | Official MCP SDK for ASP.NET Core - protocol + transport |
+| `mcp`                             | [mcp](https://pypi.org/project/mcp/)                                                              | Official MCP Python SDK - includes FastMCP + transport   |
 
 > **⚠️ Node.js — Zod compatibility:** If you encounter errors with `import { z } from "zod"`, your environment may need `import { z } from "zod/v4"` instead. This can happen when Zod 4+ is installed. Check the [Zod docs](https://zod.dev) for migration guidance.
 
@@ -96,12 +115,15 @@ devcon-workshop/
 
 ```text [.NET]
 devcon-workshop/
-├── Properties/
-│   └── launchSettings.json
-├── appsettings.Development.json
-├── appsettings.json
 ├── DevconWorkshop.csproj
-└── Program.cs
+├── Server.cs
+└── obj/
+```
+
+```text [Python]
+devcon-workshop/
+├── .venv/
+└── requirements.txt
 ```
 
 :::
@@ -110,7 +132,7 @@ devcon-workshop/
 
 We start by creating the server. The server is the core of an MCP system. It is responsible for exposing the tools that clients can call, receiving incoming requests, executing the right tool handler, and sending the response back. Everything flows through it.
 
-In Node.js, create a new file called `server.js`. In .NET, rename the scaffolded `Program.cs` to `Server.cs` (or delete it and create a fresh `Server.cs`).
+In Node.js, create a new file called `server.js`. In .NET, rename the scaffolded `Program.cs` to `Server.cs` (or delete it and create a fresh `Server.cs`). In Python, create a new file called `server.py`.
 
 ::: code-group
 
@@ -124,12 +146,15 @@ devcon-workshop/
 
 ```text [.NET]
 devcon-workshop/
-├── Properties/
-│   └── launchSettings.json
-├── appsettings.Development.json
-├── appsettings.json
 ├── DevconWorkshop.csproj
 └── Server.cs         ← new
+```
+
+```text [Python]
+devcon-workshop/
+├── .venv/
+├── requirements.txt
+└── server.py         ← new
 ```
 
 :::
@@ -154,6 +179,13 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 ```
 
+```python [Python — server.py]
+from typing import Annotated, Literal
+
+from mcp.server.fastmcp import FastMCP
+from pydantic import Field
+```
+
 :::
 
 
@@ -173,6 +205,14 @@ using System.Text.Json.Serialization;
 | `ModelContextProtocol.Server`        | Brings in `AddMcpServer`, `WithHttpTransport`, `[McpServerTool]`, and `[McpServerToolType]` — the full MCP SDK surface. |
 | `System.ComponentModel`              | Provides `[Description]` so each tool and parameter can carry the metadata LLMs use to pick the right tool.             |
 | `System.Text.Json` + `Serialization` | Used to register `JsonStringEnumConverter` so enums are serialised as `snake_case` strings on the wire, not integers.   |
+
+**Python — what each import does**
+
+| Import                       | What it does                                                                                                                                  |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Annotated`, `Literal`       | Standard `typing` helpers. `Annotated` attaches metadata (the `Field` description) to a parameter; `Literal` constrains a value to a fixed set. |
+| `FastMCP`                    | The high-level MCP server from the Python SDK. Handles capability negotiation, tool routing, and the Streamable HTTP transport for you.        |
+| `Field` (Pydantic)           | Supplies the description for each tool parameter — the metadata LLMs use to pick the right tool. Equivalent to Zod's `.describe()`.            |
 
 ### Section 1 - Create the MCP Server
 
@@ -207,12 +247,21 @@ builder.Services
     .WithTools<GreetingTools>();
 ```
 
+```python [Python — server.py]
+mcp = FastMCP("devcon-workshop-server", stateless_http=True)
+mcp.settings.port = 3000
+mcp.settings.streamable_http_path = "/mcp"
+
+# ... register tools here ...
+```
+
 :::
 
 - The server takes a `name` and `version` — these are advertised to any client that connects during the handshake.
 - **Node.js:** the server is wrapped in a factory function so that each incoming HTTP request gets its own fresh instance. The MCP SDK only allows one active transport per server instance, so without this the server would crash on the second request.
 - **.NET:** `WithHttpTransport(options => options.Stateless = true)` plays the same role — each request gets its own session, no shared transport state.
 - **.NET:** `JsonStringEnumConverter` with `SnakeCaseLower` means an enum value like `Language.English` is sent as `"english"` on the wire, matching the schema clients expect.
+- **Python:** `stateless_http=True` is the equivalent — each request is self-contained, no shared transport state. `mcp.settings.port` and `mcp.settings.streamable_http_path` bind the server to port 3000 and the `/mcp` endpoint. Tools are registered with the `@mcp.tool` decorator (next section).
 
 ### Section 2 - Register Tools
 
@@ -302,6 +351,37 @@ public class GreetingTools
 }
 ```
 
+```python [Python — server.py]
+# ---------------------------------------------------------------------------
+# Tool 1: add two numbers
+# ---------------------------------------------------------------------------
+@mcp.tool(description="Adds two numbers together")
+def add(
+    a: Annotated[float, Field(description="First number")],
+    b: Annotated[float, Field(description="Second number")],
+) -> str:
+    return f"Result: {a + b:g}"
+
+
+# ---------------------------------------------------------------------------
+# Tool 2: greet someone
+# ---------------------------------------------------------------------------
+@mcp.tool(description="Returns a greeting in the chosen language")
+def greet(
+    name: Annotated[str, Field(description="Name of the person to greet")],
+    language: Annotated[
+        Literal["english", "french", "spanish"],
+        Field(description="Language"),
+    ],
+) -> str:
+    greetings = {
+        "english": f"Hello, {name}! Welcome to the DevCon MCP Workshop.",
+        "french": f"Bonjour, {name} ! Bienvenue au Workshop MCP DevCon.",
+        "spanish": f"¡Hola, {name}! Bienvenido al Workshop MCP de DevCon.",
+    }
+    return greetings[language]
+```
+
 :::
 
 **Node.js — `server.registerTool()`** takes three arguments:
@@ -316,6 +396,13 @@ public class GreetingTools
 2. **`[McpServerTool(Name = "...")]`** on a static method registers it as a tool with that name.
 3. **`[Description("...")]`** on the method and each parameter provides the metadata LLMs use to choose and call the tool — equivalent to Node.js's `description` and `.describe()`.
 4. **Enums** like `Language` are how .NET constrains a string to a fixed set of values — the SDK turns them into a JSON schema `enum` automatically.
+
+**Python — decorator-driven registration**:
+
+1. **`@mcp.tool(description="...")`** registers the decorated function as a tool. The function name (`add`, `greet`) becomes the tool name clients call.
+2. **Type hints** (`float`, `str`) define each parameter's type — the SDK turns them into the JSON schema clients validate against.
+3. **`Annotated[..., Field(description="...")]`** attaches the per-parameter description LLMs use to choose and call the tool — equivalent to Node.js's `.describe()`.
+4. **`Literal["english", "french", "spanish"]`** is how Python constrains a string to a fixed set of values — the SDK turns it into a JSON schema `enum` automatically.
 
 ### Section 3 - Create the HTTP Server and Start Listening
 
@@ -355,6 +442,12 @@ Console.WriteLine("MCP server running at http://localhost:3000/mcp");
 app.Run();
 ```
 
+```python [Python — server.py]
+if __name__ == "__main__":
+    print("MCP server running at http://localhost:3000/mcp")
+    mcp.run(transport="streamable-http")
+```
+
 :::
 
 **Node.js**
@@ -362,7 +455,7 @@ app.Run();
 - `sessionIdGenerator: undefined` - sets the server to stateless mode. Each request is self-contained.
 - A fresh `StreamableHTTPServerTransport` is created per request.
 - `res.on("close", () => transport.close())` ensures the transport is cleaned up when the HTTP connection closes.
-- `transport.handleRequest(req, res)` does all MCP message parsing, routing, and response writing, no manual body parsing needed.
+- `transport.handleRequest(req, res)` does all MCP message parsing, routing, and response writing — no manual body parsing needed.
 
 **.NET**
 
@@ -370,7 +463,13 @@ app.Run();
 - `app.Urls.Add("http://localhost:3000")` binds the server to port 3000 — matching the port the VS Code client expects.
 - `Stateless = true` (set in Section 1) is the equivalent of Node's `sessionIdGenerator: undefined`.
 
-[View complete `server.js` in Source Code →](/code-states#state-1:server.js) · [View complete `Server.cs` in Source Code →](/code-states#state-1-dotnet:Server.cs)
+**Python**
+
+- `mcp.run(transport="streamable-http")` starts the server and wires up the Streamable HTTP transport. The SDK handles message parsing, tool dispatch, and SSE streaming for you.
+- The port (`3000`) and path (`/mcp`) were set on `mcp.settings` in Section 1 — matching where the VS Code client expects to connect.
+- `stateless_http=True` (set in Section 1) is the equivalent of Node's `sessionIdGenerator: undefined`.
+
+[View complete `server.js` in Source Code →](/code-states#state-1:server.js) · [View complete `Server.cs` in Source Code →](/code-states#state-1-dotnet:Server.cs) · [View complete `server.py` in Source Code →](/code-states#state-1-python:server.py)
 
 ## Connect VS Code as Your MCP Client
 
@@ -378,7 +477,7 @@ VS Code with GitHub Copilot can act as an MCP client. It connects to your runnin
 
 > **Terminology:** In MCP, the **client** (VS Code, Cursor, Claude Desktop) connects to an MCP **server** and calls its tools. Some documentation uses "host" to refer to the application that embeds the client. In practice the terms are used interchangeably.
 
-Create a `.vscode` folder in your project and add `mcp.json`. This file is **identical** for both Node.js and .NET — the client only cares about the URL, not what's behind it.
+Create a `.vscode` folder in your project and add `mcp.json`. This file is **identical** for Node.js, .NET, and Python — the client only cares about the URL, not what's behind it.
 
 ::: code-group
 
@@ -396,12 +495,17 @@ devcon-workshop/
 devcon-workshop/
 ├── .vscode/
 │   └── mcp.json      ← new
-├── Properties/
-│   └── launchSettings.json
-├── appsettings.Development.json
-├── appsettings.json
 ├── DevconWorkshop.csproj
 └── Server.cs
+```
+
+```text [Python]
+devcon-workshop/
+├── .vscode/
+│   └── mcp.json      ← new
+├── .venv/
+├── requirements.txt
+└── server.py
 ```
 
 :::
@@ -438,6 +542,10 @@ node server.js
 dotnet run
 ```
 
+```bash [Python]
+python server.py
+```
+
 :::
 
 Expected output:
@@ -448,7 +556,7 @@ MCP server running at http://localhost:3000/mcp
 
 ### Step 2 - Connect VS Code
 
-Open the Command Palette (`Ctrl+Shift+P` on Windows/Linux, `Cmd+Shift+P` on Mac, or **View → Command Palette**) and run **MCP: List Servers**. You should see `devcon-workshop` listed with a **Start** button. Click it, VS Code will connect to your running server.
+Open the Command Palette (`Ctrl+Shift+P` on Windows/Linux, `Cmd+Shift+P` on Mac, or **View → Command Palette**) and run **MCP: List Servers**. You should see `devcon-workshop` listed with a **Start** button. Click it, and VS Code will connect to your running server.
 
 ### Step 3 - Verify tool calls through Copilot Chat
 
@@ -494,10 +602,11 @@ Estimate the cost of 25 cubic metres of concrete.
 >
 > - **Node.js:** `Ctrl+C` then `node server.js`
 > - **.NET:** `Ctrl+C` then `dotnet run`
+> - **Python:** `Ctrl+C` then `python server.py`
 >
 > You can restart the connection by opening `.vscode/mcp.json` and clicking the **Restart** button that appears inline above each server entry, or via the Command Palette: **MCP: List Servers → Restart**.
 
-[View complete solution `server.js` (adds `estimate_cost`) →](/code-states#state-2:server.js) · [View complete solution `Server.cs` (adds `estimate_cost`) →](/code-states#state-2-dotnet:Server.cs)
+[View complete solution `server.js` (adds `estimate_cost`) →](/code-states#state-2:server.js) · [View complete solution `Server.cs` (adds `estimate_cost`) →](/code-states#state-2-dotnet:Server.cs) · [View complete solution `server.py` (adds `estimate_cost`) →](/code-states#state-2-python:server.py)
 
 ## Quick Reference
 
@@ -505,9 +614,11 @@ Estimate the cost of 25 cubic metres of concrete.
 | ------------------------------------------------- | -------------------------------------------------- |
 | `node server.js` _(Node.js)_                      | Starts the MCP server on port 3000                 |
 | `dotnet run` _(.NET)_                             | Starts the MCP server on port 3000                 |
+| `python server.py` _(Python)_                     | Starts the MCP server on port 3000                 |
 | VS Code MCP: List Servers → Start                 | Connects VS Code Copilot to the **running** server |
 | Copilot Chat → Agent mode                         | Calls tools via natural language                   |
 | `server.registerTool(name, config, handler)`      | Registers a new tool on the server _(Node.js)_     |
 | `[McpServerTool]` + `.WithTools<T>()`             | Registers a new tool on the server _(.NET)_        |
+| `@mcp.tool(...)` decorator                         | Registers a new tool on the server _(Python)_      |
 
-> **Looking for a higher-level API?** This workshop uses the official MCP SDK directly so you understand every layer. If you want less boilerplate, check out [FastMCP (Python)](https://github.com/jlowin/fastmcp) or [FastMCP (TypeScript)](https://github.com/punkpeye/fastmcp) — they wrap the same protocol in ~20-25 lines instead of ~70.
+> **Looking for a higher-level API?** The Node.js and .NET tracks use the official MCP SDK directly so you understand every layer. The Python track already uses **FastMCP**, the high-level server bundled in the official `mcp` package — which is why the Python file is the shortest of the three. If you want even less boilerplate (or the same ergonomics in TypeScript), check out the standalone [FastMCP (Python)](https://github.com/jlowin/fastmcp) and [FastMCP (TypeScript)](https://github.com/punkpeye/fastmcp) projects — they wrap the same protocol in ~20-25 lines.

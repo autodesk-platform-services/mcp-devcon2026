@@ -6,8 +6,8 @@ _Building the Loop That Powers Every AI Product_
 
 Throughout this workshop VS Code Copilot acted as your MCP host. It connected to your servers, discovered the tools, and called them in response to natural language. That loop is not magic. In this chapter you will build it yourself, in two stages:
 
-1. **`client.js` / `Client.cs`**: a programmatic MCP client that connects to your servers and calls every tool you have built across the workshop, so you can see the full picture in one place.
-2. **`agent.js` / `Agent.cs`**: a Gemini-powered agent that drives the same clients with a natural language loop: receive a prompt, discover tools, call the right ones, synthesise an answer.
+1. **`client.js` / `Client.cs` / `client.py`**: a programmatic MCP client that connects to your servers and calls every tool you have built across the workshop, so you can see the full picture in one place.
+2. **`agent.js` / `Agent.cs` / `agent.py`**: a Gemini-powered agent that drives the same clients with a natural language loop: receive a prompt, discover tools, call the right ones, synthesise an answer.
 
 By the end you will have a complete working agent and a clear mental model of what every AI coding assistant, chat interface, and automation tool is doing under the hood.
 
@@ -33,13 +33,20 @@ devcon-workshop/
 devcon-workshop/
 ├── .vscode/
 │   └── mcp.json
-├── Properties/
-│   └── launchSettings.json
-├── appsettings.Development.json
-├── appsettings.json
 ├── ApsServer.cs
 ├── DevconWorkshop.csproj
 └── Server.cs
+```
+
+```text [Python]
+devcon-workshop/
+├── .vscode/
+│   └── mcp.json
+├── .venv/
+├── .env
+├── aps-server.py
+├── requirements.txt
+└── server.py
 ```
 
 :::
@@ -48,7 +55,7 @@ devcon-workshop/
 
 The client is a standalone program that connects directly to your MCP servers and calls tools programmatically, without VS Code or Copilot. Just like VS Code Copilot connects to multiple servers via `mcp.json`, your client connects to both the workshop server and the APS server over HTTP. This is useful for scripting, testing, and as the base for building the agent.
 
-In Node.js, create a new file called `client.js`. In .NET, create a new file called `Client.cs` alongside the existing `Server.cs` and `ApsServer.cs`.
+In Node.js, create a new file called `client.js`. In .NET, create a new file called `Client.cs` alongside the existing `Server.cs` and `ApsServer.cs`. In Python, create a new file called `client.py`.
 
 ::: code-group
 
@@ -69,14 +76,22 @@ devcon-workshop/
 devcon-workshop/
 ├── .vscode/
 │   └── mcp.json
-├── Properties/
-│   └── launchSettings.json
-├── appsettings.Development.json
-├── appsettings.json
 ├── ApsServer.cs
 ├── Client.cs           ← new
 ├── DevconWorkshop.csproj
 └── Server.cs
+```
+
+```text [Python]
+devcon-workshop/
+├── .vscode/
+│   └── mcp.json
+├── .venv/
+├── .env
+├── aps-server.py
+├── client.py          ← new
+├── requirements.txt
+└── server.py
 ```
 
 :::
@@ -97,6 +112,15 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 ```
 
+```python [Python — client.py]
+import asyncio
+from contextlib import AsyncExitStack
+
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.types import CallToolResult, TextContent
+```
+
 :::
 
 **Node.js — what each import does**
@@ -113,7 +137,17 @@ using ModelContextProtocol.Protocol;
 | `ModelContextProtocol.Client`  | `McpClient`, `HttpClientTransport`, and `HttpClientTransportOptions` — the client-side surface of the MCP SDK.                        |
 | `ModelContextProtocol.Protocol`| Protocol-level types such as `Implementation` (client identification) and `TextContentBlock` (extracting text from tool responses). |
 
-The .NET client also needs a new package — the client side of MCP lives in `ModelContextProtocol`, separate from the `ModelContextProtocol.AspNetCore` server package:
+**Python — what each import does**
+
+| Import                                       | What it does                                                                                                            |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `asyncio`                                    | Runs the async `main()` entry point with `asyncio.run(...)`.                                                            |
+| `AsyncExitStack`                             | Manages the lifetimes of both transport connections and sessions, closing them cleanly when the `async with` block exits. |
+| `ClientSession`                              | The low-level MCP client session. Exposes `initialize()`, `list_tools()`, and `call_tool()`.                            |
+| `streamable_http_client`                     | Connects the session to a remote MCP server over Streamable HTTP — the client-side counterpart of the server transport. |
+| `CallToolResult`, `TextContent`              | Typed results used by the `first_text()` helper to pull the text out of a tool response.                                |
+
+Only the .NET client needs a new package — the client side of MCP lives in `ModelContextProtocol`, separate from the `ModelContextProtocol.AspNetCore` server package. The Node.js and Python clients need **no** new package: client and server both live in the same package already installed in Chapter 1 (`@modelcontextprotocol/sdk` for Node.js, `mcp` for Python).
 
 ::: code-group
 
@@ -179,9 +213,33 @@ await using var apsClient = await McpClient.CreateAsync(
 Console.WriteLine("Connected to APS MCP server.");
 ```
 
+```python [Python — client.py]
+async def main() -> None:
+    async with AsyncExitStack() as stack:
+        # Connect to the workshop server
+        workshop_read, workshop_write, *_ = await stack.enter_async_context(
+            streamable_http_client("http://localhost:3000/mcp")
+        )
+        workshop = await stack.enter_async_context(
+            ClientSession(workshop_read, workshop_write)
+        )
+        await workshop.initialize()
+        print("Connected to workshop MCP server.")
+
+        # Connect to the APS server
+        aps_read, aps_write, *_ = await stack.enter_async_context(
+            streamable_http_client("http://localhost:3001/mcp")
+        )
+        aps = await stack.enter_async_context(ClientSession(aps_read, aps_write))
+        await aps.initialize()
+        print("Connected to APS MCP server.")
+```
+
 :::
 
-`Client.connect()` (Node.js) and `McpClient.CreateAsync()` (.NET) trigger the MCP handshake: the client and server exchange names, versions, and supported capabilities. After this call the connection is ready. We connect to both servers independently, just like VS Code Copilot does.
+`Client.connect()` (Node.js), `McpClient.CreateAsync()` (.NET), and `session.initialize()` (Python) trigger the MCP handshake: the client and server exchange names, versions, and supported capabilities. After this call the connection is ready. We connect to both servers independently, just like VS Code Copilot does.
+
+- **Python** — uses the lower-level `ClientSession` API. `streamable_http_client(...)` yields a read/write stream pair, and `ClientSession` wraps it. The `AsyncExitStack` owns both connections so they close cleanly when `main()` exits — the equivalent of .NET's `await using`.
 
 ### Section 2 - Discover available tools
 
@@ -210,9 +268,19 @@ foreach (var tool in allTools)
 }
 ```
 
+```python [Python — client.py]
+workshop_tools = (await workshop.list_tools()).tools
+aps_tools = (await aps.list_tools()).tools
+all_tools = [*workshop_tools, *aps_tools]
+
+print("\nAvailable tools:")
+for tool in all_tools:
+    print(f"  - {tool.name}: {tool.description}")
+```
+
 :::
 
-`listTools()` / `ListToolsAsync()` asks each server to advertise everything it can do. We merge the results into a single list. This is exactly what VS Code Copilot does when it connects to multiple servers via `mcp.json`.
+`listTools()` / `ListToolsAsync()` / `list_tools()` asks each server to advertise everything it can do. We merge the results into a single list. This is exactly what VS Code Copilot does when it connects to multiple servers via `mcp.json`.
 
 ### Section 3 - Call every tool from the workshop
 
@@ -299,10 +367,51 @@ var bucketsResult = await apsClient.CallToolAsync(
 Console.WriteLine($"\nlist_buckets():\n{bucketsResult.Content.OfType<TextContentBlock>().FirstOrDefault()?.Text}");
 ```
 
+```python [Python — client.py]
+# Helper at module level: pull the text out of the first content block
+def first_text(result: CallToolResult) -> str:
+    block = result.content[0]
+    return block.text if isinstance(block, TextContent) else str(block)
+
+
+# Inside main(), after discovering tools:
+
+# Chapter 01: add
+add_result = await workshop.call_tool("add", arguments={"a": 12, "b": 30})
+print(f"\nadd(12, 30): {first_text(add_result)}")
+
+# Chapter 01: greet
+greet_result = await workshop.call_tool(
+    "greet", arguments={"name": "Nabil", "language": "spanish"}
+)
+print(f"greet(): {first_text(greet_result)}")
+
+# Chapter 02: get_weather
+weather_result = await workshop.call_tool(
+    "get_weather", arguments={"city": "Amsterdam"}
+)
+print(f"get_weather(): {first_text(weather_result)}")
+
+# Chapter 03: create_bucket then list_buckets (directly on APS server)
+create_result = await aps.call_tool(
+    "create_bucket",
+    arguments={
+        "bucket_key": "devcon-test-us",
+        "policy": "persistent",
+        "region": "US",
+    },
+)
+print(f"\ncreate_bucket():\n{first_text(create_result)}")
+
+buckets_result = await aps.call_tool("list_buckets", arguments={"region": "US"})
+print(f"\nlist_buckets():\n{first_text(buckets_result)}")
+```
+
 :::
 
 - **Node.js** — `result.content[0].text` reads the first text block from the response.
 - **.NET** — `Content.OfType<TextContentBlock>().FirstOrDefault()?.Text` is the equivalent: filter to text blocks, take the first, read its `Text`. The `await using` declarations at the top of `Main` handle closing the clients automatically.
+- **Python** — the `first_text()` helper reads the first content block and returns its `.text` when it is a `TextContent`. The `AsyncExitStack` closes both sessions automatically when `main()` exits — no explicit `close()` calls needed.
 
 ### Run It
 
@@ -332,9 +441,20 @@ dotnet run -p:StartupObject=DevconWorkshop.Server
 dotnet run -p:StartupObject=DevconWorkshop.Client
 ```
 
+```bash [Python]
+# Terminal 1
+python aps-server.py
+
+# Terminal 2
+python server.py
+
+# Terminal 3
+python client.py
+```
+
 :::
 
-[View complete `client.js` in Source Code →](/code-states#state-6:client.js) · [View complete `Client.cs` in Source Code →](/code-states#state-6-dotnet:Client.cs)
+[View complete `client.js` in Source Code →](/code-states#state-6:client.js) · [View complete `Client.cs` in Source Code →](/code-states#state-6-dotnet:Client.cs) · [View complete `client.py` in Source Code →](/code-states#state-6-python:client.py)
 
 ---
 
@@ -347,7 +467,7 @@ Gemini's free tier is available through Google AI Studio. No credit card require
 3. Click **Get API key** → **Create API key**
 4. Copy the key
 
-Store it next to your APS credentials — `.env` for Node.js, User Secrets for .NET:
+Store it next to your APS credentials — `.env` for Node.js and Python, User Secrets for .NET:
 
 ::: code-group
 
@@ -357,6 +477,10 @@ GEMINI_API_KEY="your-key-here"
 
 ```bash [.NET — dotnet user-secrets]
 dotnet user-secrets set "GEMINI_API_KEY" "your-key-here"
+```
+
+```bash [Python — .env]
+GEMINI_API_KEY="your-key-here"
 ```
 
 :::
@@ -375,13 +499,17 @@ npm install @google/genai
 dotnet add package Google.GenAI --version 1.7.0
 ```
 
+```bash [Python]
+pip install "google-genai>=2.0.0"
+```
+
 :::
 
-> 🔗 [@google/genai on npm](https://www.npmjs.com/package/@google/genai) · [Google.GenAI on NuGet](https://www.nuget.org/packages/Google.GenAI) — Google's official SDKs for Gemini. Both support function calling.
+> 🔗 [@google/genai on npm](https://www.npmjs.com/package/@google/genai) · [Google.GenAI on NuGet](https://www.nuget.org/packages/Google.GenAI) · [google-genai on PyPI](https://pypi.org/project/google-genai/) — Google's official SDKs for Gemini. All support function calling.
 
 ## Build the Agent
 
-Create a new file called `agent.js` (Node.js) or `Agent.cs` (.NET). This replaces the hardcoded `callTool()` calls in the client with a natural language loop driven by Gemini.
+Create a new file called `agent.js` (Node.js), `Agent.cs` (.NET), or `agent.py` (Python). This replaces the hardcoded `callTool()` calls in the client with a natural language loop driven by Gemini.
 
 ::: code-group
 
@@ -403,15 +531,24 @@ devcon-workshop/
 devcon-workshop/
 ├── .vscode/
 │   └── mcp.json
-├── Properties/
-│   └── launchSettings.json
 ├── Agent.cs            ← new
-├── appsettings.Development.json
-├── appsettings.json
 ├── ApsServer.cs
 ├── Client.cs
 ├── DevconWorkshop.csproj
 └── Server.cs
+```
+
+```text [Python]
+devcon-workshop/
+├── .vscode/
+│   └── mcp.json
+├── .venv/
+├── .env
+├── agent.py           ← new
+├── aps-server.py
+├── client.py
+├── requirements.txt
+└── server.py
 ```
 
 :::
@@ -437,6 +574,18 @@ using Tool = Google.GenAI.Types.Tool;
 using GenAIClient = Google.GenAI.Client;
 ```
 
+```python [Python — agent.py]
+import asyncio
+import os
+from contextlib import AsyncExitStack
+
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+```
+
 :::
 
 **Node.js — what each import does**
@@ -455,6 +604,17 @@ using GenAIClient = Google.GenAI.Client;
 | `ModelContextProtocol.Client` + `.Protocol`           | The MCP client surface, same as in `Client.cs`.                                                           |
 | `using Tool = ...` and `using GenAIClient = ...`      | Aliases to disambiguate Gemini's `Tool` and `Client` types from MCP's matching names in the same file.    |
 | `System.Text.Json`                                    | Converts the MCP tool's JSON schema into Gemini's `Schema` type, and serialises function-call arguments. |
+
+**Python — what each import does**
+
+| Import                       | What it does                                                                                                  |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `asyncio`                    | Runs the async `main()` loop and offloads blocking `input()` to a thread in the REPL challenge.               |
+| `os`                         | Reads `GEMINI_API_KEY` from the environment.                                                                  |
+| `AsyncExitStack`             | Manages the two MCP session lifetimes, same as in `client.py`.                                                |
+| `load_dotenv` (python-dotenv) | Loads `GEMINI_API_KEY` from `.env`.                                                                          |
+| `genai`, `types`             | Gemini's Python SDK — `genai.Client` plus the `types.Tool`, `types.FunctionDeclaration`, `types.Content`, and `types.Part` building blocks. |
+| `ClientSession`, `streamable_http_client` | The MCP client surface, same as in `client.py`. Connects to your servers and calls tools for the LLM. |
 
 ### Section 1 - Connect to the MCP Servers and Discover Tools
 
@@ -530,6 +690,42 @@ foreach (var t in allTools)
 {
     Console.WriteLine($"  - {t.Name}: {t.Description}");
 }
+```
+
+```python [Python — agent.py]
+async def main() -> None:
+    async with AsyncExitStack() as stack:
+        # Connect to the workshop server
+        workshop_read, workshop_write, *_ = await stack.enter_async_context(
+            streamable_http_client("http://localhost:3000/mcp")
+        )
+        workshop = await stack.enter_async_context(
+            ClientSession(workshop_read, workshop_write)
+        )
+        await workshop.initialize()
+
+        # Connect to the APS server
+        aps_read, aps_write, *_ = await stack.enter_async_context(
+            streamable_http_client("http://localhost:3001/mcp")
+        )
+        aps = await stack.enter_async_context(ClientSession(aps_read, aps_write))
+        await aps.initialize()
+
+        # Merge tools from both servers
+        workshop_tools = (await workshop.list_tools()).tools
+        aps_tools = (await aps.list_tools()).tools
+        all_tools = [*workshop_tools, *aps_tools]
+
+        # Build a lookup map: tool name → MCP client session
+        tool_client_map: dict[str, ClientSession] = {}
+        for t in workshop_tools:
+            tool_client_map[t.name] = workshop
+        for t in aps_tools:
+            tool_client_map[t.name] = aps
+
+        print(f"Connected. {len(all_tools)} tools available:")
+        for t in all_tools:
+            print(f"  - {t.name}: {t.description}")
 ```
 
 :::
@@ -624,12 +820,28 @@ static Schema? ConvertSchema(JsonElement? element)
 }
 ```
 
+```python [Python — agent.py]
+gemini_tools: types.ToolListUnion = [
+    types.Tool(
+        function_declarations=[
+            types.FunctionDeclaration(
+                name=t.name,
+                description=t.description,
+                parameters_json_schema=t.inputSchema,
+            )
+            for t in all_tools
+        ]
+    )
+]
+```
+
 :::
 
 This is the bridge between MCP and the LLM. The tool names and descriptions your MCP server advertises become the function names and descriptions that Gemini uses to decide which tool to call. **The quality of your tool descriptions directly affects how well the LLM chooses.**
 
 - **Node.js** — `tool.inputSchema` is already a plain JS object in the JSON Schema shape Gemini expects, so it passes through verbatim.
 - **.NET** — `t.JsonSchema` is a `JsonElement`, while Gemini expects a strongly-typed `Schema` object. `ConvertSchema` walks the JsonElement and produces an equivalent `Schema`, handling `type`, `description`, `enum`, `properties`, `required`, and `items`.
+- **Python** — `types.FunctionDeclaration` accepts the raw JSON schema directly via `parameters_json_schema=t.inputSchema`, so — like Node.js — no manual conversion is needed.
 
 ### Section 3 - The Tool-Calling Loop
 
@@ -753,6 +965,65 @@ static async Task Ask(
 }
 ```
 
+```python [Python — agent.py]
+gemini_client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+config = types.GenerateContentConfig(tools=gemini_tools, temperature=0)
+
+async def ask(user_prompt: str) -> None:
+    print()
+    print("=" * 60)
+    print(f"User: {user_prompt}\n")
+
+    messages: list[types.Content] = [
+        types.Content(
+            role="user",
+            parts=[types.Part.from_text(text=user_prompt)],
+        )
+    ]
+
+    while True:
+        response = await gemini_client.aio.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=messages,
+            config=config,
+        )
+
+        content = response.candidates[0].content if response.candidates else None
+        parts = content.parts if content and content.parts else []
+        calls = [p.function_call for p in parts if p.function_call]
+
+        if not calls or content is None:
+            final_text = "".join(p.text or "" for p in parts)
+            print(f"Agent: {final_text}")
+            return
+
+        messages.append(content)  # messages are cumulative - keep adding to the conversation
+
+        tool_result_parts: list[types.Part] = []
+        for fc in calls:
+            if not fc.name:
+                continue
+            args = dict(fc.args or {})
+            print(f"  → Calling tool: {fc.name}({args})")
+
+            result = await tool_client_map[fc.name].call_tool(
+                fc.name, arguments=args
+            )
+            result_text = "\n".join(
+                getattr(c, "text", "") or "" for c in result.content
+            )
+            print(f"  ← Result: {result_text[:120]}...")
+
+            tool_result_parts.append(
+                types.Part.from_function_response(
+                    name=fc.name,
+                    response={"output": result_text},
+                )
+            )
+
+        messages.append(types.Content(role="user", parts=tool_result_parts))
+```
+
 :::
 
 The loop works like a conversation:
@@ -788,11 +1059,19 @@ await Ask(
     "Create a new OSS bucket called 'devcon-test2' with a persistent policy in the US region, then list my US buckets to confirm it was created.");
 ```
 
+```python [Python — agent.py]
+await ask("What is the weather like in London?")
+await ask(
+    "Create a new OSS bucket called 'devcon-test2' with a persistent policy "
+    "in the US region, then list my US buckets to confirm it was created."
+)
+```
+
 :::
 
 Gemini reads the descriptions of all tools your server exposes and picks the right ones for each request. You don't specify tool names. You don't write orchestration code. The model decides.
 
-[View complete `agent.js` in Source Code →](/code-states#state-6:agent.js) · [View complete `Agent.cs` in Source Code →](/code-states#state-6-dotnet:Agent.cs)
+[View complete `agent.js` in Source Code →](/code-states#state-6:agent.js) · [View complete `Agent.cs` in Source Code →](/code-states#state-6-dotnet:Agent.cs) · [View complete `agent.py` in Source Code →](/code-states#state-6-python:agent.py)
 
 ### Run the Agent
 
@@ -818,6 +1097,17 @@ dotnet run -p:StartupObject=DevconWorkshop.Server
 
 # Terminal 3 - the agent (default StartupObject in csproj)
 dotnet run
+```
+
+```bash [Python]
+# Terminal 1
+python aps-server.py
+
+# Terminal 2
+python server.py
+
+# Terminal 3 - the agent
+python agent.py
 ```
 
 :::
@@ -852,6 +1142,19 @@ var messages = new List<Content>
     new Content { Role = "model", Parts = new List<Part> { new Part { Text = "Understood." } } },
     new Content { Role = "user", Parts = new List<Part> { new Part { Text = userPrompt } } },
 };
+```
+
+```python [Python — agent.py]
+messages: list[types.Content] = [
+    types.Content(
+        role="user",
+        parts=[types.Part.from_text(
+            text="You are a concise assistant for AEC professionals. Always include units and be factual."
+        )],
+    ),
+    types.Content(role="model", parts=[types.Part.from_text(text="Understood.")]),
+    types.Content(role="user", parts=[types.Part.from_text(text=user_prompt)]),
+]
 ```
 
 :::
@@ -890,23 +1193,33 @@ while (true)
 }
 ```
 
+```python [Python — agent.py]
+while True:
+    user_input = await asyncio.to_thread(input, "\nYou: ")
+    if user_input.strip() == "exit":
+        break
+    await ask(user_input)
+```
+
 :::
 
 Replace the hardcoded `ask()` / `Ask()` calls with this loop and you have a working AI assistant backed by your entire MCP system.
 
-[View complete solution `agent.js` in Source Code →](/code-states#state-7:agent.js) · [View complete solution `Agent.cs` in Source Code →](/code-states#state-7-dotnet:Agent.cs)
+> **Python — why `asyncio.to_thread`?** The built-in `input()` blocks the thread. Wrapping it in `asyncio.to_thread(...)` keeps the event loop free so the in-flight async MCP sessions stay responsive while waiting for you to type.
+
+[View complete solution `agent.js` in Source Code →](/code-states#state-7:agent.js) · [View complete solution `Agent.cs` in Source Code →](/code-states#state-7-dotnet:Agent.cs) · [View complete solution `agent.py` in Source Code →](/code-states#state-7-python:agent.py)
 
 ## The Full Picture
 
 ```
               You (natural language)
                        ↓
-              agent.js / Agent.cs
+          agent.js / Agent.cs / agent.py
                        ↓  listTools() on startup (both servers)
                        ↓  generateContent() + tools on each message
                 Gemini 2.5 Flash
                        ↓  functionCall: { name, args }
-              agent.js / Agent.cs
+          agent.js / Agent.cs / agent.py
                        ↓  toolClientMap[name].callTool()
               ┌────────┴────────────┐
               │                     │
